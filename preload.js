@@ -131,7 +131,7 @@ contextBridge.exposeInMainWorld('api', {
   restoreList: (customDir) => ipcRenderer.invoke('restore:list', customDir),
   restoreWwwInfo: (dir) => ipcRenderer.invoke('restore:wwwInfo', dir),
   restoreWww: (opts) => ipcRenderer.invoke('restore:www', opts),
-  restoreDbInfo: (dir) => ipcRenderer.invoke('restore:dbInfo', dir),
+  restoreDbInfo: (dir, engine) => ipcRenderer.invoke('restore:dbInfo', dir, engine),
   restoreDb: (opts) => ipcRenderer.invoke('restore:db', opts),
   restorePgInfo: (opts) => ipcRenderer.invoke('restore:pgInfo', opts),
   restorePg: (opts) => ipcRenderer.invoke('restore:pg', opts),

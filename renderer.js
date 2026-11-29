@@ -2341,6 +2341,7 @@ function bkFill() {
   $('bkSharePw').placeholder = bk.hasSharePassword ? t('bk.pwSaved') : t('bk.share.pw');
   $('bkAppTimer').checked = bk.appEnabled;
   $('bkMysql').checked = bk.what.mysql;
+  $('bkMariadb').checked = bk.what.mariadb !== false;
   $('bkPg').checked = bk.what.postgres;
   $('bkMongo').checked = bk.what.mongodb !== false;
   $('bkWww').checked = bk.what.www;
@@ -2516,6 +2517,7 @@ function bkCollect() {
   bk.share = { enabled: $('bkShareOn').checked, unc: $('bkShareUnc').value.trim(), user: $('bkShareUser').value.trim(), subdir: $('bkShareSub').value.trim() };
   bk.appEnabled = $('bkAppTimer').checked;
   bk.what.mysql = $('bkMysql').checked;
+  bk.what.mariadb = $('bkMariadb').checked;
   bk.what.postgres = $('bkPg').checked;
   bk.what.mongodb = $('bkMongo').checked;
   bk.what.www = $('bkWww').checked;
@@ -2742,6 +2744,7 @@ function rsItem(it) {
   );
   const db = [];
   if (it.mysqlDbs.length) db.push('MySQL (' + it.mysqlDbs.join(', ') + ')');
+  if (it.mariadbDbs && it.mariadbDbs.length) db.push('MariaDB (' + it.mariadbDbs.join(', ') + ')');
   if (it.postgres) db.push('PostgreSQL');
   if (it.mongodb) db.push('MongoDB' + (it.mongoDbs && it.mongoDbs.length ? ' (' + it.mongoDbs.join(', ') + ')' : ''));
   if (db.length) card.appendChild(rsLine(t('rs.has.db', db.join(', '))));
@@ -2751,7 +2754,8 @@ function rsItem(it) {
   if (it.files.length) card.appendChild(rsLine(t('rs.files', it.files.map((f) => (f.exists ? f.name + ' (' + bkFmtBytes(f.size) + ')' : t('rs.missingFile', f.name))).join(', '))));
   card.appendChild(rsLine(it.dir));
   if (it.manifest && has(/^www\./i)) rsWwwButton(it, card);
-  if (it.manifest && has(/^database\./i) && it.mysqlDbs.length) rsDbButton(it, card);
+  if (it.manifest && has(/^database\./i) && it.mysqlDbs.length) rsDbButton(it, card, 'mysql');
+  if (it.manifest && has(/^database\./i) && it.mariadbDbs && it.mariadbDbs.length) rsDbButton(it, card, 'mariadb');
   if (it.manifest && has(/^database\./i) && it.postgres) rsPgButton(it, card);
   if (it.manifest && has(/^database\./i) && it.mongodb) rsMgButton(it, card);
   if (it.manifest && (it.extras.length || (it.copyFolders && it.copyFolders.length))) rsOtherButton(it, card);
@@ -2890,18 +2894,22 @@ async function rsWwwOpen(it, panel) {
 }
 
 // ---------- Restore ধাপ ৩: MySQL ডাটাবেস ফেরত আনা ----------
-function rsDbButton(it, card) {
+// engine: 'mysql' (আগের মতো) বা 'mariadb' (আলাদা বোতাম, নিজের ডাটাবেস তালিকা); যে লেখায় ইঞ্জিনের নাম আছে সেগুলোর কী আলাদা (rs.mdb.*)
+function rsDbButton(it, card, engine) {
   const panel = el('div', { style: 'margin-top:8px' });
-  const btn = el('button', { className: 'btn sm', textContent: t('rs.db.btn'), style: 'margin-top:6px' });
-  btn.addEventListener('click', (e) => work(e.currentTarget, () => rsDbOpen(it, panel)));
+  const btn = el('button', { className: 'btn sm', textContent: t(engine === 'mariadb' ? 'rs.mdb.btn' : 'rs.db.btn'), style: 'margin-top:6px' });
+  btn.addEventListener('click', (e) => work(e.currentTarget, () => rsDbOpen(it, panel, engine)));
   card.appendChild(btn);
   card.appendChild(panel);
 }
-async function rsDbOpen(it, panel) {
+async function rsDbOpen(it, panel, engine) {
+  const maria = engine === 'mariadb';
+  const eng = maria ? 'mariadb' : 'mysql';
+  const K = (k) => (maria && ['warn', 'unknown', 'exists', 'new'].includes(k) ? 'rs.mdb.' : 'rs.db.') + k;
   panel.textContent = '';
   let info;
   try {
-    info = await window.api.restoreDbInfo(it.dir);
+    info = await window.api.restoreDbInfo(it.dir, eng);
   } catch (err) {
     info = { ok: false, message: String(err && err.message ? err.message : err) };
   }
@@ -2911,14 +2919,14 @@ async function rsDbOpen(it, panel) {
   }
   if (!info.complete) panel.appendChild(rsLine('⚠ ' + t('rs.db.partial'), 'info'));
   if (info.archive && /\.7z$/i.test(info.archive) && !info.sevenZip) panel.appendChild(rsLine('⚠ ' + t('rs.db.nosevenzip'), 'info'));
-  panel.appendChild(rsLine(t('rs.db.warn')));
-  if (info.postgres) panel.appendChild(rsLine(t('rs.db.pgnote')));
+  panel.appendChild(rsLine(t(K('warn'))));
+  if (info.postgres && !maria) panel.appendChild(rsLine(t('rs.db.pgnote')));
   let pw = null;
   if (info.encrypted) {
     pw = el('input', { type: 'password', placeholder: t('rs.db.pw'), style: 'margin:6px 0;width:300px;max-width:100%' });
     panel.appendChild(el('div', {}, pw));
   }
-  if (!info.mysqlRunning && info.mysqlInstalled) panel.appendChild(rsLine(t('rs.db.unknown')));
+  if (!info.running && info.installed) panel.appendChild(rsLine(t(K('unknown'))));
   panel.appendChild(rsLine(t('rs.db.pick'), 'info'));
   const rows = [];
   panel.appendChild(rsSelectBar(rows));
@@ -2933,7 +2941,7 @@ async function rsDbOpen(it, panel) {
             el('option', { value: 'overwrite', textContent: t('rs.db.mode.over') })
           )
         : null;
-    const note = d.exists === true ? t('rs.db.exists') : d.exists === false ? t('rs.db.new') : '';
+    const note = d.exists === true ? t(K('exists')) : d.exists === false ? t(K('new')) : '';
     const label = el('label', { style: 'display:inline-flex;align-items:center;gap:6px' }, cb, el('b', { textContent: d.name }), el('span', { className: 'hint', style: 'margin:0' }, ...pathNodes(note)));
     panel.appendChild(el('div', { style: 'margin:3px 0' }, label, sel));
     rows.push({ name: d.name, cb, sel });
@@ -2953,7 +2961,7 @@ async function rsDbOpen(it, panel) {
       out.appendChild(rsLine(t('rs.db.running'), 'info'));
       let res;
       try {
-        res = await window.api.restoreDb({ dir: it.dir, password: pw ? pw.value : '', picks });
+        res = await window.api.restoreDb({ dir: it.dir, engine: eng, password: pw ? pw.value : '', picks });
       } catch (err) {
         res = { ok: false, message: String(err && err.message ? err.message : err) };
       }

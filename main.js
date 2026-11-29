@@ -5532,6 +5532,10 @@ const backup = createBackup({
   mongoPort: () => getDbPort('mongodb'),
   ensureMongoTools: () => ensureMongoTools(),
   mysqlEnv: () => mysqlEnv(),
+  mariadbDir: () => SERVICES.mariadb.dir,
+  mariadbPort: () => getDbPort('mariadb'),
+  mariadbEnv: () => mariadbEnv(),
+  mariadbInitialized: () => DATABASES.mariadb.isInitialized(),
   pgEnv: () => pgEnv(),
   phpVersions: () => phpVersionList().map((x) => x.version),
   nodeVersions: () => nodeVersionList().map((x) => x.version),
@@ -5777,21 +5781,23 @@ ipcMain.handle('restore:www', async (_e, opts) => {
   return res;
 });
 
-// Restore ধাপ ৩: MySQL ডাটাবেস ফেরত আনা। restore:dbInfo শুধু পড়ে (MySQL চালু থাকলে নামের মিল দেখে); restore:db ডাটাবেসে লেখে।
+// Restore ধাপ ৩: MySQL ও MariaDB ডাটাবেস ফেরত আনা (engine: 'mysql' | 'mariadb', না দিলে mysql)। restore:dbInfo শুধু পড়ে (সার্ভার চালু থাকলে নামের মিল দেখে); restore:db ডাটাবেসে লেখে।
 // নাম মিললে ব্যবহারকারী প্রতিটার জন্য বাছে: নতুন নামে রাখা (<নাম>_restored) বা overwrite (আগে পুরনোটার safety dump `<ROOT>\backup\pre-restore\<stamp>`-এ)।
-ipcMain.handle('restore:dbInfo', async (_e, dir) => {
+ipcMain.handle('restore:dbInfo', async (_e, dir, engine) => {
   try {
-    return await backup.restoreDbInfo(typeof dir === 'string' ? dir : '');
+    return await backup.restoreDbInfo(typeof dir === 'string' ? dir : '', engine === 'mariadb' ? 'mariadb' : 'mysql');
   } catch (err) {
     return { ok: false, message: tr('ত্রুটি: ', 'Error: ') + err.message };
   }
 });
 ipcMain.handle('restore:db', async (_e, opts) => {
   let res;
+  const engLabel = opts && opts.engine === 'mariadb' ? 'MariaDB' : 'MySQL';
   try {
     if (busy) return { ok: false, message: tr('একটা কাজ চলছে, একটু অপেক্ষা করুন...', 'A task is running, please wait...') };
     const o = opts && typeof opts === 'object' ? opts : {};
-    res = await backup.restoreMysql({
+    const eng = o.engine === 'mariadb' ? 'mariadb' : 'mysql';
+    res = await (eng === 'mariadb' ? backup.restoreMariadb : backup.restoreMysql)({
       dir: typeof o.dir === 'string' ? o.dir : '',
       password: typeof o.password === 'string' ? o.password : '',
       picks: Array.isArray(o.picks) ? o.picks.map((p) => ({ name: String(p && p.name), mode: p && p.mode === 'overwrite' ? 'overwrite' : 'rename' })) : [],
@@ -5803,9 +5809,9 @@ ipcMain.handle('restore:db', async (_e, opts) => {
   try {
     if (res && res.ok) {
       const n = Array.isArray(res.results) ? res.results.filter((x) => x.ok).length : 0;
-      sendStatus(tr(`Restore MySQL: শেষ (${n}টা ডাটাবেস)`, `Restore MySQL: finished (${n} database(s))`));
+      sendStatus(tr(`Restore ${engLabel}: শেষ (${n}টা ডাটাবেস)`, `Restore ${engLabel}: finished (${n} database(s))`));
     } else {
-      sendStatus(tr('Restore MySQL: ব্যর্থ বা বাতিল', 'Restore MySQL: failed or cancelled'));
+      sendStatus(tr(`Restore ${engLabel}: ব্যর্থ বা বাতিল`, `Restore ${engLabel}: failed or cancelled`));
     }
   } catch (_) {}
   return res;

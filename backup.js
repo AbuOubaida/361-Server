@@ -259,13 +259,13 @@ function createBackup(ctx) {
   const sevenDir = () => path.join(ctx.toolsDir(), '7zip');
 
   // ---------- কনফিগ ----------
-  // settings.backup = { local:{enabled,dir}, share:{enabled,unc,user,subdir}, times:['02:00'], what:{mysql,postgres,mongodb,www,certs,extra:[]}, retentionDays, minFreeGb, appEnabled }
+  // settings.backup = { local:{enabled,dir}, share:{enabled,unc,user,subdir}, times:['02:00'], what:{mysql,mariadb,postgres,mongodb,www,certs,extra:[]}, retentionDays, minFreeGb, appEnabled }
   // পাসওয়ার্ড settings.backupSecrets = { zip, share } (ctx.secret.enc দিয়ে মোড়া), কখনো UI-তে ফেরত যায় না।
   const DEFAULTS = {
     local: { enabled: false, dir: '' },
     share: { enabled: false, unc: '', user: '', subdir: '' },
     times: ['02:00'],
-    what: { mysql: true, postgres: true, mongodb: true, www: true, certs: true, extra: [], wwwExclude: [] },
+    what: { mysql: true, mariadb: true, postgres: true, mongodb: true, www: true, certs: true, extra: [], wwwExclude: [] },
     retentionDays: 14,
     minFreeGb: 0,
     appEnabled: true,
@@ -355,6 +355,7 @@ function createBackup(ctx) {
       times: normTimes(cfg.times || cur.times),
       what: {
         mysql: !!(cfg.what ? cfg.what.mysql : cur.what.mysql),
+        mariadb: cfg.what && cfg.what.mariadb !== undefined ? !!cfg.what.mariadb : !!cur.what.mariadb,
         postgres: !!(cfg.what ? cfg.what.postgres : cur.what.postgres),
         mongodb: !!(cfg.what ? cfg.what.mongodb : cur.what.mongodb),
         www: !!(cfg.what ? cfg.what.www : cur.what.www),
@@ -571,26 +572,66 @@ function createBackup(ctx) {
   }
 
   // ---------- ডাটাবেস dump ----------
-  async function dumpMysql(dir) {
-    const bin = path.join(ctx.mysqlDir(), 'bin');
-    const mysqlExe = path.join(bin, 'mysql.exe');
-    const dumpExe = path.join(bin, 'mysqldump.exe');
-    if (!fs.existsSync(mysqlExe) || !fs.existsSync(dumpExe)) return { skipped: 'MySQL not installed' };
-    const common = ['--no-defaults', '-u', 'root', '-h', '127.0.0.1', '-P', String(ctx.mysqlPort())];
-    const env = ctx.mysqlEnv();
-    const list = await run(mysqlExe, [...common, '-N', '-B', '-e', 'SHOW DATABASES'], { env, timeout: 60000 });
-    if (!list.ok) return { skipped: 'MySQL not running or login failed: ' + (list.stderr || '').trim().slice(0, 150), notRunning: /2003|10061|Can't connect/i.test(list.stderr || '') };
+  // MySQL ও MariaDB একই কোডে চলে: ইঞ্জিন অনুযায়ী ফোল্ডার, পোর্ট, পাসওয়ার্ড (env), টুলের নাম আর dump ফাইলের নাম বদলায়।
+  // MariaDB: ক্লায়েন্ট mariadb.exe (না থাকলে mysql.exe), dump mariadb-dump.exe (না থাকলে mysqldump.exe), পোর্ট 3307, ফাইল db\mariadb.sql।
+  // MySQL-এর ফাইলের নাম (db\mysql.sql) আর আচরণ আগের মতোই; পুরনো backup হুবহু restore হয়।
+  const SQL_ENGINES = {
+    mysql: {
+      id: 'mysql',
+      label: 'MySQL',
+      dumpFile: 'mysql.sql',
+      manifestKey: 'mysqlDbs',
+      clients: ['mysql.exe'],
+      dumpers: ['mysqldump.exe'],
+      extraArgs: [],
+      dir: () => ctx.mysqlDir(),
+      port: () => ctx.mysqlPort(),
+      env: () => ctx.mysqlEnv(),
+      ready: () => true,
+    },
+    mariadb: {
+      id: 'mariadb',
+      label: 'MariaDB',
+      dumpFile: 'mariadb.sql',
+      manifestKey: 'mariadbDbs',
+      clients: ['mariadb.exe', 'mysql.exe'],
+      dumpers: ['mariadb-dump.exe', 'mysqldump.exe'],
+      extraArgs: ['--protocol=tcp'],
+      dir: () => (ctx.mariadbDir ? ctx.mariadbDir() : ''),
+      port: () => (ctx.mariadbPort ? ctx.mariadbPort() : 3307),
+      env: () => (ctx.mariadbEnv ? ctx.mariadbEnv() : process.env),
+      // ZIP আছে কিন্তু একবারও চালানো হয়নি (ডাটা ফোল্ডার নেই) হলে backup ওটা চালু করে ডাটা তৈরি করবে না
+      ready: () => (ctx.mariadbInitialized ? !!ctx.mariadbInitialized() : true),
+    },
+  };
+  const engOf = (id) => SQL_ENGINES[id === 'mariadb' ? 'mariadb' : 'mysql'];
+  function sqlTools(eng) {
+    const dir = eng.dir();
+    const bin = dir ? path.join(dir, 'bin') : '';
+    const pick = (names) => (bin ? names.map((n) => path.join(bin, n)).find((x) => fs.existsSync(x)) || '' : '');
+    return { clientExe: pick(eng.clients), dumpExe: pick(eng.dumpers), common: ['--no-defaults', '-u', 'root', '-h', '127.0.0.1', ...eng.extraArgs, '-P', String(eng.port())] };
+  }
+
+  async function dumpSql(eng, dir) {
+    const { clientExe, dumpExe, common } = sqlTools(eng);
+    if (!clientExe || !dumpExe) return { skipped: eng.label + ' not installed' };
+    if (!eng.ready()) return { skipped: eng.label + ' not installed (no data created yet)' };
+    const env = eng.env();
+    const list = await run(clientExe, [...common, '-N', '-B', '-e', 'SHOW DATABASES'], { env, timeout: 60000 });
+    if (!list.ok) return { skipped: eng.label + ' not running or login failed: ' + (list.stderr || '').trim().slice(0, 150), notRunning: /2003|2002|10061|Can't connect/i.test(list.stderr || '') };
     const dbs = list.stdout.split(/\r?\n/).map((x) => x.trim()).filter((x) => x && !SYSTEM_MYSQL_DBS.has(x.toLowerCase()));
     if (!dbs.length) return { skipped: 'no user databases' };
-    const file = path.join(dir, 'mysql.sql');
+    const file = path.join(dir, eng.dumpFile);
     const r = await run(
       dumpExe,
       [...common, '--single-transaction', '--quick', '--routines', '--triggers', '--events', '--default-character-set=utf8mb4', '--databases', ...dbs, '--result-file=' + file],
       { env }
     );
-    if (!r.ok) return { ok: false, message: 'mysqldump failed: ' + (r.stderr || '').trim().slice(0, 300) };
+    if (!r.ok) return { ok: false, message: path.basename(dumpExe, '.exe') + ' failed: ' + (r.stderr || '').trim().slice(0, 300) };
     return { ok: true, dbs };
   }
+  const dumpMysql = (dir) => dumpSql(SQL_ENGINES.mysql, dir);
+  const dumpMariadb = (dir) => dumpSql(SQL_ENGINES.mariadb, dir);
 
   async function dumpPostgres(dir) {
     const bin = path.join(ctx.pgDir(), 'bin');
@@ -860,7 +901,7 @@ function createBackup(ctx) {
   // ---------- Restore, step 1: list backups (READ ONLY, nothing is changed) ----------
   // One entry per backup folder (<root>\<YYYYMMDD-HHMMSS>\ with manifest.json). A folder without a readable manifest.json is still listed (manifest:false).
   function readBackupDir(dir, source) {
-    const item = { dir, stamp: path.basename(dir), source, manifest: true, complete: false, encrypted: false, created: '', files: [], missing: [], mysqlDbs: [], postgres: false, mongodb: false, mongoDbs: [], sites: [], extras: [], copyFolders: [], failedSteps: [], note: '' };
+    const item = { dir, stamp: path.basename(dir), source, manifest: true, complete: false, encrypted: false, created: '', files: [], missing: [], mysqlDbs: [], mariadbDbs: [], postgres: false, mongodb: false, mongoDbs: [], sites: [], extras: [], copyFolders: [], failedSteps: [], note: '' };
     let m = null;
     try {
       m = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
@@ -874,6 +915,7 @@ function createBackup(ctx) {
       item.encrypted = !!m.encrypted;
       item.created = typeof m.created === 'string' ? m.created : '';
       item.mysqlDbs = Array.isArray(m.mysqlDbs) ? m.mysqlDbs.map(String) : [];
+      item.mariadbDbs = Array.isArray(m.mariadbDbs) ? m.mariadbDbs.map(String) : [];
       item.postgres = !!m.postgres;
       item.mongodb = !!m.mongodb;
       item.mongoDbs = Array.isArray(m.mongoDbs) ? m.mongoDbs.map(String) : [];
@@ -1033,7 +1075,7 @@ function createBackup(ctx) {
       fs.mkdirSync(tmp, { recursive: true });
       const packDir = path.join(tmp, 'out');
       fs.mkdirSync(packDir, { recursive: true });
-      const manifest = { app: 'Server 360', stamp, created: started.toISOString(), encrypted: !!password, files: [], mysqlDbs: [], postgres: false, mongodb: false, mongoDbs: [], sites: [] };
+      const manifest = { app: 'Server 360', stamp, created: started.toISOString(), encrypted: !!password, files: [], mysqlDbs: [], mariadbDbs: [], postgres: false, mongodb: false, mongoDbs: [], sites: [] };
 
       // ১) ডাটাবেস
       const dumpDir = path.join(tmp, 'db');
@@ -1044,6 +1086,13 @@ function createBackup(ctx) {
         if (r.skipped) step('MySQL dump', warnOf(r.skipped), r.skipped);
         else if (!r.ok) { step('MySQL dump', false, r.message); failed = true; }
         else { step('MySQL dump', true, r.dbs.join(', ')); manifest.mysqlDbs = r.dbs; anyDump = true; }
+      }
+      // MariaDB: ইনস্টল না থাকলে বা কখনো চালানো না হলে নিঃশব্দে SKIP (পুরনো/MariaDB-ছাড়া সেটআপে কিছু বদলায় না)
+      if (cfg.what.mariadb) {
+        const r = await dumpWithAutoStart('mariadb', 'MariaDB', dumpMariadb, dumpDir, cfg);
+        if (r.skipped) step('MariaDB dump', warnOf(r.skipped), r.skipped);
+        else if (!r.ok) { step('MariaDB dump', false, r.message); failed = true; }
+        else { step('MariaDB dump', true, r.dbs.join(', ')); manifest.mariadbDbs = r.dbs; anyDump = true; }
       }
       if (cfg.what.postgres) {
         const r = await dumpWithAutoStart('postgres', 'PostgreSQL', dumpPostgres, dumpDir, cfg);
@@ -1465,8 +1514,8 @@ function createBackup(ctx) {
     }
   }
 
-  // ---------- Restore, step 3: MySQL ডাটাবেস ফেরত আনা ----------
-  // backup-এ database.7z-এর ভেতরে db\mysql.sql (mysqldump --databases, সব ইউজার-ডাটাবেস একটা ফাইলে)।
+  // ---------- Restore, step 3: MySQL ও MariaDB ডাটাবেস ফেরত আনা (একই কোড, ইঞ্জিন অনুযায়ী) ----------
+  // backup-এ database.7z-এর ভেতরে db\mysql.sql বা db\mariadb.sql (mysqldump/mariadb-dump --databases, সব ইউজার-ডাটাবেস একটা ফাইলে)।
   // আমরা ফাইলটাকে ডাটাবেস ধরে ভাগ করি (header + প্রতিটা "-- Current Database:" অংশ + footer), তারপর বাছা প্রতিটার জন্য আলাদা mysql চালাই,
   // তাই একটা ব্যর্থ হলে অন্যগুলো আটকায় না। নাম মিললে: rename (<নাম>_restored, পুরনো অক্ষত) বা overwrite (আগে পুরনোটার safety dump, তারপর DROP + import)।
   // PostgreSQL এখানে নেই (postgres.sql আলাদা ধাপে)।
@@ -1478,38 +1527,39 @@ function createBackup(ctx) {
     const f = item.files.find((x) => x.exists && /^database\.(7z|zip)$/i.test(x.name));
     return f ? path.join(item.dir, f.name) : '';
   }
-  function mysqlTools() {
-    const bin = path.join(ctx.mysqlDir(), 'bin');
-    return { mysqlExe: path.join(bin, 'mysql.exe'), dumpExe: path.join(bin, 'mysqldump.exe'), common: ['--no-defaults', '-u', 'root', '-h', '127.0.0.1', '-P', String(ctx.mysqlPort())] };
-  }
-  async function listMysqlDbs() {
-    const { mysqlExe, common } = mysqlTools();
-    if (!fs.existsSync(mysqlExe)) return { ok: false, installed: false, message: 'MySQL not installed' };
-    const r = await run(mysqlExe, [...common, '-N', '-B', '-e', 'SHOW DATABASES'], { env: ctx.mysqlEnv(), timeout: 60000 });
-    if (!r.ok) return { ok: false, installed: true, notRunning: /2003|10061|Can't connect/i.test(r.stderr || ''), message: (r.stderr || '').trim().slice(0, 200) };
+  async function listSqlDbs(eng) {
+    const { clientExe, common } = sqlTools(eng);
+    if (!clientExe) return { ok: false, installed: false, message: eng.label + ' not installed' };
+    const r = await run(clientExe, [...common, '-N', '-B', '-e', 'SHOW DATABASES'], { env: eng.env(), timeout: 60000 });
+    if (!r.ok) return { ok: false, installed: true, notRunning: /2003|2002|10061|Can't connect/i.test(r.stderr || ''), message: (r.stderr || '').trim().slice(0, 200) };
     return { ok: true, installed: true, dbs: r.stdout.split(/\r?\n/).map((x) => x.trim()).filter(Boolean) };
   }
 
-  async function restoreDbInfo(dir) {
+  async function restoreDbInfo(dir, engId) {
+    const eng = engOf(engId);
     if (typeof dir !== 'string' || !dir) return { ok: false, message: tr('ফোল্ডার দেওয়া হয়নি', 'No folder given') };
     const item = readBackupDir(dir, 'custom');
     if (!item.manifest) return { ok: false, message: tr('manifest.json নেই বা পড়া যায় না, তাই ডাটাবেস restore করা যাবে না', 'manifest.json is missing or unreadable, so databases cannot be restored') };
     const archive = dbArchiveOf(item);
     if (!archive) return { ok: false, message: tr('এই backup-এ ডাটাবেস আর্কাইভ নেই', 'This backup has no database archive') };
-    if (!item.mysqlDbs.length) return { ok: false, message: tr('এই backup-এ কোনো MySQL ডাটাবেস নেই', 'This backup has no MySQL databases') };
-    const cur = await listMysqlDbs();
+    const names = item[eng.manifestKey] || [];
+    if (!names.length) return { ok: false, message: tr(`এই backup-এ কোনো ${eng.label} ডাটাবেস নেই`, `This backup has no ${eng.label} databases`) };
+    const cur = await listSqlDbs(eng);
     const have = cur.ok ? new Set(cur.dbs.map((x) => x.toLowerCase())) : null;
-    const dbs = item.mysqlDbs.filter(SAFE_DB).map((name) => ({ name, exists: have ? have.has(name.toLowerCase()) : null }));
+    const dbs = names.filter(SAFE_DB).map((name) => ({ name, exists: have ? have.has(name.toLowerCase()) : null }));
     return {
       ok: true,
+      engine: eng.id,
       archive,
       encrypted: item.encrypted,
       complete: item.complete,
       failedSteps: item.failedSteps,
       dbs,
-      skippedNames: item.mysqlDbs.filter((n) => !SAFE_DB(n)),
+      skippedNames: names.filter((n) => !SAFE_DB(n)),
       postgres: item.postgres,
-      mysqlInstalled: cur.installed !== false,
+      installed: cur.installed !== false,
+      running: !!cur.ok,
+      mysqlInstalled: cur.installed !== false, // পুরনো নাম (MySQL UI-র জন্য), মান installed-এর সমান
       mysqlRunning: !!cur.ok,
       sevenZip: !!find7z(),
     };
@@ -1591,12 +1641,14 @@ function createBackup(ctx) {
     return '';
   }
 
-  async function restoreMysql(opts) {
+  async function restoreSql(engId, opts) {
+    const eng = engOf(engId);
+    const L = eng.label;
     if (restoring) return { ok: false, message: tr('আরেকটা restore চলছে', 'Another restore is running') };
     if (running) return { ok: false, message: tr('একটা backup চলছে, শেষ হলে চেষ্টা করুন', 'A backup is running, try again when it has finished') };
-    const info = await restoreDbInfo(opts && opts.dir);
+    const info = await restoreDbInfo(opts && opts.dir, eng.id);
     if (!info.ok) return info;
-    if (!info.mysqlInstalled) return { ok: false, message: tr('MySQL ইনস্টল করা নেই; আগে Services পেজ থেকে MySQL চালু করুন', 'MySQL is not installed; start MySQL once from the Services page first') };
+    if (!info.installed) return { ok: false, message: tr(`${L} ইনস্টল করা নেই; আগে Services পেজ থেকে ${L} চালু করুন`, `${L} is not installed; start ${L} once from the Services page first`) };
     const valid = new Set(info.dbs.map((d) => d.name));
     const picks = (Array.isArray(opts.picks) ? opts.picks : []).filter((p) => p && valid.has(p.name));
     if (!picks.length) return { ok: false, message: tr('কোনো ডাটাবেস বাছা হয়নি', 'No database selected') };
@@ -1607,14 +1659,14 @@ function createBackup(ctx) {
     if (is7z && !sevenZ) return { ok: false, message: tr('7-Zip নেই; Backup পেজ থেকে ইনস্টল করুন', '7-Zip is missing; install it from the Backup page') };
     const wrongPw = (x) => /wrong password|cannot open encrypted archive|can not open encrypted archive|data error in encrypted/i.test(x);
     const stamp = stampOf();
-    const tmp = path.join(tmpRoot(), 'restore-db-' + stamp);
+    const tmp = path.join(tmpRoot(), (eng.id === 'mysql' ? 'restore-db-' : 'restore-' + eng.id + '-db-') + stamp);
     const results = [];
     const warnings = [];
     let startedHere = false;
     restoring = true;
     try {
       fs.mkdirSync(tmp, { recursive: true });
-      log(`Restore MySQL: ${info.archive} -> ${picks.length} database(s): ${picks.map((p) => p.name + '(' + (p.mode || 'rename') + ')').join(', ')}`);
+      log(`Restore ${L}: ${info.archive} -> ${picks.length} database(s): ${picks.map((p) => p.name + '(' + (p.mode || 'rename') + ')').join(', ')}`);
       // ১) আর্কাইভ খোলা (শুধু dump ফাইল, ছোট)
       if (ctx.onProgress) ctx.onProgress('Restore: reading database archive');
       const exDir = path.join(tmp, 'x');
@@ -1634,7 +1686,7 @@ function createBackup(ctx) {
       }
       const findSql = (d, depth) => {
         for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-          if (e.isFile() && e.name.toLowerCase() === 'mysql.sql') return path.join(d, e.name);
+          if (e.isFile() && e.name.toLowerCase() === eng.dumpFile) return path.join(d, e.name);
         }
         if (depth > 0) {
           for (const e of fs.readdirSync(d, { withFileTypes: true })) {
@@ -1647,19 +1699,19 @@ function createBackup(ctx) {
         return '';
       };
       const sqlFile = findSql(exDir, 2);
-      if (!sqlFile) return { ok: false, message: tr('আর্কাইভে mysql.sql পাওয়া যায়নি', 'mysql.sql was not found in the archive') };
+      if (!sqlFile) return { ok: false, message: tr(`আর্কাইভে ${eng.dumpFile} পাওয়া যায়নি`, `${eng.dumpFile} was not found in the archive`) };
 
-      // ২) MySQL চালু আছে কি; না থাকলে চালু করা (বন্ধ করি না: সাইটগুলো এখন এটা চাইবে)
-      let cur = await listMysqlDbs();
+      // ২) ডাটাবেস সার্ভার চালু আছে কি; না থাকলে চালু করা (বন্ধ করি না: সাইটগুলো এখন এটা চাইবে)
+      let cur = await listSqlDbs(eng);
       if (!cur.ok && cur.notRunning && ctx.startDb) {
-        log('  MySQL is not running, starting it for the restore ...');
-        if (ctx.onProgress) ctx.onProgress('Restore: starting MySQL');
-        const sr = await ctx.startDb('mysql').catch((e) => ({ ok: false, message: e.message }));
-        if (!sr || !sr.ok) return { ok: false, message: tr('MySQL চালু করা যায়নি: ', 'Could not start MySQL: ') + String((sr && sr.message) || '').slice(0, 200) };
+        log(`  ${L} is not running, starting it for the restore ...`);
+        if (ctx.onProgress) ctx.onProgress(`Restore: starting ${L}`);
+        const sr = await ctx.startDb(eng.id).catch((e) => ({ ok: false, message: e.message }));
+        if (!sr || !sr.ok) return { ok: false, message: tr(`${L} চালু করা যায়নি: `, `Could not start ${L}: `) + String((sr && sr.message) || '').slice(0, 200) };
         startedHere = true;
-        cur = await listMysqlDbs();
+        cur = await listSqlDbs(eng);
       }
-      if (!cur.ok) return { ok: false, message: tr('MySQL-এ ঢোকা যায়নি: ', 'Cannot connect to MySQL: ') + (cur.message || '') };
+      if (!cur.ok) return { ok: false, message: tr(`${L}-এ ঢোকা যায়নি: `, `Cannot connect to ${L}: `) + (cur.message || '') };
       const taken = new Set(cur.dbs);
 
       // ৩) dump ভাগ করা
@@ -1668,8 +1720,8 @@ function createBackup(ctx) {
       fs.mkdirSync(secDir, { recursive: true });
       const parts = await splitMysqlDump(sqlFile, secDir);
       log(`  dump has ${parts.sections.length} database section(s): ${parts.sections.map((x) => x.name).join(', ')}`);
-      const { mysqlExe, dumpExe, common } = mysqlTools();
-      const env = ctx.mysqlEnv();
+      const { clientExe, dumpExe, common } = sqlTools(eng);
+      const env = eng.env();
       const preDir = path.join(baseDir(), 'pre-restore', stamp);
 
       // ৪) প্রতিটা বাছা ডাটাবেস
@@ -1702,7 +1754,7 @@ function createBackup(ctx) {
           // overwrite: আগে পুরনোটার safety dump; না হলে কিছুই মোছা হয় না
           if (drop) {
             fs.mkdirSync(preDir, { recursive: true });
-            const pre = path.join(preDir, p.name.replace(/[^A-Za-z0-9_.-]/g, '_') + '.sql');
+            const pre = path.join(preDir, (eng.id === 'mariadb' ? 'mariadb_' : '') + p.name.replace(/[^A-Za-z0-9_.-]/g, '_') + '.sql');
             const dr = await run(dumpExe, [...common, '--single-transaction', '--quick', '--routines', '--triggers', '--events', '--default-character-set=utf8mb4', '--databases', p.name, '--result-file=' + pre], { env, timeout: 3600000 });
             if (!dr.ok) {
               res.message = tr('পুরনো ডাটাবেসের safety dump হয়নি, তাই কিছু মোছা হয়নি: ', 'Safety dump of the old database failed, so nothing was dropped: ') + (dr.stderr || '').trim().slice(0, 200);
@@ -1721,18 +1773,18 @@ function createBackup(ctx) {
             continue;
           }
           if (br.qualified) res.notes.push(tr(`${br.qualified}টা লাইনে (view/trigger) পুরনো ডাটাবেসের নাম লেখা আছে, নতুন নামে সেগুলো পুরনোটার দিকেই দেখাতে পারে`, `${br.qualified} line(s) (views/triggers) mention the old database name and may still point to the old one`));
-          const ir = await runWithFile(mysqlExe, [...common, '--default-character-set=utf8mb4'], runFile, { env });
+          const ir = await runWithFile(clientExe, [...common, '--default-character-set=utf8mb4'], runFile, { env });
           try {
             fs.rmSync(runFile, { force: true });
           } catch {}
           if (!ir.ok) {
-            res.message = `mysql import failed (exit code ${ir.code}): ` + (ir.stderr || ir.stdout).trim().slice(-300);
+            res.message = `${path.basename(clientExe, '.exe')} import failed (exit code ${ir.code}): ` + (ir.stderr || ir.stdout).trim().slice(-300);
             if (drop) res.notes.push(tr('ডাটাবেস আংশিক থাকতে পারে; উপরের safety dump থেকে ফেরত নেওয়া যাবে', 'The database may be partial; the safety dump above can bring it back'));
             results.push(res);
             log(`  [FAIL] ${p.name}: ${res.message}`);
             continue;
           }
-          const cnt = await run(mysqlExe, [...common, '-N', '-B', '-e', `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${finalName.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`], { env, timeout: 60000 });
+          const cnt = await run(clientExe, [...common, '-N', '-B', '-e', `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${finalName.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`], { env, timeout: 60000 });
           res.tables = cnt.ok ? parseInt(cnt.stdout.trim(), 10) : null;
           res.ok = true;
           taken.add(finalName);
@@ -1748,8 +1800,8 @@ function createBackup(ctx) {
       // renamedGeneric: main.js লুকিয়ে ফেলে যদি প্রতিটা নতুন-নামের ডাটাবেসের জন্য নির্দিষ্ট 5b লাইন থাকে (একই কথা দুবার না আসতে)
       const renamedGeneric = results.some((r) => r.ok && r.action === 'renamed') ? tr('নতুন নামে রাখা ডাটাবেস সাইটের .env / wp-config.php-তে নিজে থেকে বসে না; সাইট ওই নামে চালাতে চাইলে ফাইলে নামটা বদলান', 'A database restored under a new name is not wired into any site (.env / wp-config.php); edit the file if a site should use it') : null;
       if (renamedGeneric) warnings.push(renamedGeneric);
-      if (info.postgres) warnings.push(tr('PostgreSQL ডাম্প (postgres.sql) আলাদা বোতামে ফেরত আনা হয়: "PostgreSQL ডাটাবেস ফেরত আনুন"', 'The PostgreSQL dump (postgres.sql) is restored with its own button: "Restore PostgreSQL databases"'));
-      if (startedHere) warnings.push(tr('MySQL এই restore-এর জন্য চালু করা হয়েছিল, চালু অবস্থায় রাখা আছে', 'MySQL was started for this restore and is left running'));
+      if (eng.id === 'mysql' && info.postgres) warnings.push(tr('PostgreSQL ডাম্প (postgres.sql) আলাদা বোতামে ফেরত আনা হয়: "PostgreSQL ডাটাবেস ফেরত আনুন"', 'The PostgreSQL dump (postgres.sql) is restored with its own button: "Restore PostgreSQL databases"'));
+      if (startedHere) warnings.push(tr(`${L} এই restore-এর জন্য চালু করা হয়েছিল, চালু অবস্থায় রাখা আছে`, `${L} was started for this restore and is left running`));
       return { ok: results.some((r) => r.ok), results, warnings, renamedGeneric };
     } catch (e) {
       return { ok: false, message: e.message };
@@ -1760,6 +1812,9 @@ function createBackup(ctx) {
       } catch {}
     }
   }
+
+  const restoreMysql = (opts) => restoreSql('mysql', opts);
+  const restoreMariadb = (opts) => restoreSql('mariadb', opts);
 
   // ---------- Restore, step 3b: PostgreSQL ডাটাবেস ফেরত আনা ----------
   // backup-এ database.7z-এর ভেতরে db\postgres.sql (pg_dumpall)। প্রতিটা ইউজার-ডাটাবেসের অংশ এরকম (PostgreSQL 18.6-এ আসল ফাইলে দেখা):
@@ -2946,7 +3001,7 @@ function createBackup(ctx) {
     }
   }
 
-  return { dumpMongo, getConfig, setConfig, runBackup, isRunning, lastStatus, tailLog, find7z, ensure7z, listBackups, restoreWwwInfo, restoreWww, restoreDbInfo, restoreMysql, restorePgInfo, restorePg, restoreMongoInfo, restoreMongo, restoreOtherInfo, restoreOther, restoreSettingsInfo, restoreSettings, dirs: { baseDir, logsDir } };
+  return { dumpMongo, getConfig, setConfig, runBackup, isRunning, lastStatus, tailLog, find7z, ensure7z, listBackups, restoreWwwInfo, restoreWww, restoreDbInfo, restoreMysql, restoreMariadb, restorePgInfo, restorePg, restoreMongoInfo, restoreMongo, restoreOtherInfo, restoreOther, restoreSettingsInfo, restoreSettings, dirs: { baseDir, logsDir } };
 }
 
 module.exports = { createBackup, stampOf, STAMP_RE, snapshotChanged, pruneVersions, moveToVersions, folderSize, renameDirRetry, runWithFile };
