@@ -507,9 +507,11 @@
                 <option value="mysql" data-i18n="sites.new.dbMysql">ডাটাবেস: MySQL</option>
                 <option value="mariadb" data-i18n="sites.new.dbMariadb">ডাটাবেস: MariaDB</option>
               </select>
+              <select id="newSiteWhere" style="width:auto; max-width:260px" hidden></select>
               <button id="newBlank" class="btn sm" data-i18n="sites.new.blank">+ খালি সাইট</button>
               <button id="newWp" class="btn sm primary" data-i18n="sites.new.wp">+ WordPress</button>
               <button id="newLaravel" class="btn sm primary" data-i18n="sites.new.laravel">+ Laravel</button>
+              <button id="newExisting" class="btn sm" data-i18n="sites.new.existing">+ বিদ্যমান ফোল্ডার</button>
             </div>
             <div class="row">
               <select id="newNodeKind">
@@ -856,6 +858,22 @@
               <button id="changeWww" class="btn sm accent" data-i18n="settings.change">ফোল্ডার বদলান</button>
               <button id="openWww" class="btn sm" data-i18n="settings.open">📁 খুলুন</button>
             </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title" data-i18n="settings.www2.title">আরও ওয়েবসাইট ফোল্ডার</div>
+            <div class="card-sub" data-i18n="settings.www2.sub">অন্য ড্রাইভ বা ফোল্ডারের www যোগ করুন। প্রতিটার সাব-ফোল্ডার আলাদা সাইট হবে। তালিকা থেকে বাদ দিলে ফাইল মোছা হয় না।</div>
+            <div id="wwwExtraList"></div>
+            <div class="row first">
+              <button id="addWwwExtra" class="btn sm accent" data-i18n="settings.www2.add">+ www ফোল্ডার যোগ করুন</button>
+            </div>
+            <div class="hint" id="wwwClash" hidden></div>
+          </div>
+
+          <div class="card">
+            <div class="card-title" data-i18n="settings.site2.title">আলাদা পথের সাইট</div>
+            <div class="card-sub" data-i18n="settings.site2.sub">যেকোনো ফোল্ডার (যেকোনো ড্রাইভে) এক-একটা সাইট হিসেবে। সাইটসমূহ পাতার "+ বিদ্যমান ফোল্ডার" দিয়ে যোগ করুন; নামের ঘর ফাঁকা থাকলে ফোল্ডারের নামই সাইটের নাম হবে।</div>
+            <div id="siteExtraList"></div>
           </div>
 
           <div class="section-title" data-i18n="settings.db.section">ডাটাবেস</div>

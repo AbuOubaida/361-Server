@@ -93,6 +93,44 @@ function tr(bn, en) {
 applyRoot(settings.rootDir || DEFAULT_ROOT);
 let WWW_DIR = settings.wwwDir || DEFAULT_WWW; // ওয়েবসাইটের ফাইল রাখার ফোল্ডার
 
+// ---------- একাধিক www ফোল্ডার + আলাদা পথের সাইট (Task B) ----------
+// settings.wwwExtra = [পথ, ...]: অতিরিক্ত www ফোল্ডার (প্রতিটার সাবফোল্ডার একটা সাইট)।
+// settings.siteExtra = [{ name, dir }, ...]: যেকোনো ফোল্ডার একটা সাইট হিসেবে।
+// মূল ফোল্ডার WWW_DIR আগের মতোই; নতুন সাইট ডিফল্টভাবে সেখানেই হয়।
+const samePath = (a, b) => path.resolve(String(a)).replace(/[\\/]+$/, '').toLowerCase() === path.resolve(String(b)).replace(/[\\/]+$/, '').toLowerCase();
+const pathInside = (child, parent) => {
+  const c = path.resolve(String(child)).replace(/[\\/]+$/, '').toLowerCase() + path.sep;
+  const p = path.resolve(String(parent)).replace(/[\\/]+$/, '').toLowerCase() + path.sep;
+  return c !== p && c.startsWith(p);
+};
+const isDriveRoot = (p) => path.resolve(String(p)).toLowerCase() === path.parse(path.resolve(String(p))).root.toLowerCase();
+const dirExists = (p) => {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
+const extraWwwDirs = () => (Array.isArray(settings.wwwExtra) ? settings.wwwExtra : []).filter((x) => typeof x === 'string' && x.trim());
+const customSiteList = () => (Array.isArray(settings.siteExtra) ? settings.siteExtra : []).filter((x) => x && typeof x.name === 'string' && typeof x.dir === 'string' && x.name && x.dir);
+const allWwwDirs = () => [WWW_DIR, ...extraWwwDirs()];
+// নতুন সাইটের জায়গা: খালি = মূল ফোল্ডার; নইলে জানা www ফোল্ডারগুলোর একটা হতে হবে (UI থেকে ইচ্ছেমতো পথ নেয় না); অচেনা হলে null
+function pickWwwBase(where) {
+  const w = String(where || '');
+  if (!w) return WWW_DIR;
+  return allWwwDirs().find((d) => samePath(d, w)) || null;
+}
+// কোনো www ফোল্ডারে বা আলাদা পথের সাইটে এই নামে ফোল্ডার আছে কিনা (টুল-ডোমেইনের নাম দখলের পরীক্ষার জন্য)
+function wwwNameTaken(n) {
+  for (const b of allWwwDirs()) {
+    try {
+      if (fs.readdirSync(b).some((e) => e.toLowerCase() === n)) return true;
+    } catch {}
+  }
+  return customSiteList().some((c) => String(c.name).toLowerCase() === n);
+}
+let siteClashes = []; // শেষ স্ক্যানে একই নামের কারণে বাদ পড়া সাইট: [{ name, dir }]
+
 // ওয়েব সার্ভারের পোর্ট (ডিফল্ট ৮০)
 function validPort(v) {
   const p = Number(v);
@@ -596,7 +634,7 @@ function toolLocations(phpUp) {
   const out = [];
   const taken = (n) => {
     try {
-      return fs.readdirSync(WWW_DIR).some((e) => e.toLowerCase() === n);
+      return wwwNameTaken(n);
     } catch {
       return false;
     }
@@ -934,7 +972,7 @@ function apacheAliasLines() {
   const aliasLines = [];
   const taken = (n) => {
     try {
-      return fs.readdirSync(WWW_DIR).some((e) => e.toLowerCase() === n);
+      return wwwNameTaken(n);
     } catch {
       return false;
     }
@@ -1151,30 +1189,57 @@ const HOSTS_PATH = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32'
 const HOSTS_BEGIN = '# my-laragon begin';
 const HOSTS_END = '# my-laragon end';
 
-// www ফোল্ডারের প্রতিটা সাবফোল্ডার একটা সাইট। ভেতরে public ফোল্ডার থাকলে (Laravel) সেটাই root।
+// প্রতিটা www ফোল্ডারের (মূল + অতিরিক্ত) প্রতিটা সাবফোল্ডার একটা সাইট, আর আলাদা পথের সাইটগুলো। ভেতরে public ফোল্ডার থাকলে (Laravel) সেটাই root।
+// একই নামের দুটো হলে মূল ফোল্ডারেরটা, তারপর তালিকার ক্রমে আগেরটা জেতে; অন্যটা বাদ পড়ে (siteClashes-এ থাকে), কিছু মোছা বা বদলানো হয় না।
+function siteFromDir(dir, folderName, forcedName, base) {
+  const name = String(forcedName || folderName).toLowerCase().replace(/\s+/g, '-');
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) return null; // ডোমেইনে চলে না এমন নাম বাদ
+  const pub = path.join(dir, 'public');
+  const hasPublic = fs.existsSync(pub) && fs.statSync(pub).isDirectory();
+  const domain = `${name}.${TLD}`;
+  // Node.js সাইট: package.json আছে, কিন্তু PHP/Laravel/WordPress-এর চিহ্ন (index.php, artisan, composer.json, wp-config.php) নেই
+  const has = (f) => fs.existsSync(path.join(dir, f));
+  const isNode = has('package.json') && !has('index.php') && !has('artisan') && !has('composer.json') && !has('wp-config.php') && !(hasPublic && fs.existsSync(path.join(pub, 'index.php')));
+  return { name, domain, root: isNode ? dir : hasPublic ? pub : dir, dir, base: base || '', node: isNode, disabled: !!(settings.siteDisabled && settings.siteDisabled[domain]) };
+}
+
 function scanSites() {
-  let entries = [];
-  try {
-    entries = fs.readdirSync(WWW_DIR, { withFileTypes: true });
-  } catch {
-    return [];
-  }
   const sites = [];
-  for (const e of entries) {
-    if (!e.isDirectory() || e.name.startsWith('.')) continue;
-    const name = e.name.toLowerCase().replace(/\s+/g, '-');
-    if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) continue; // ডোমেইনে চলে না এমন নাম বাদ
-    const dir = path.join(WWW_DIR, e.name);
-    const pub = path.join(dir, 'public');
-    const hasPublic = fs.existsSync(pub) && fs.statSync(pub).isDirectory();
-    const domain = `${name}.${TLD}`;
-    // Node.js সাইট: package.json আছে, কিন্তু PHP/Laravel/WordPress-এর চিহ্ন (index.php, artisan, composer.json, wp-config.php) নেই
-    const has = (f) => fs.existsSync(path.join(dir, f));
-    const isNode = has('package.json') && !has('index.php') && !has('artisan') && !has('composer.json') && !has('wp-config.php') && !(hasPublic && fs.existsSync(path.join(pub, 'index.php')));
-    sites.push({ name, domain, root: isNode ? dir : hasPublic ? pub : dir, node: isNode, disabled: !!(settings.siteDisabled && settings.siteDisabled[domain]) });
+  const seen = new Set();
+  const clashes = [];
+  const add = (site) => {
+    if (!site) return;
+    if (seen.has(site.name)) {
+      clashes.push({ name: site.name, dir: site.dir });
+      return;
+    }
+    seen.add(site.name);
+    sites.push(site);
+  };
+  for (const base of allWwwDirs()) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(base, { withFileTypes: true });
+    } catch {
+      continue; // ফোল্ডার/ড্রাইভ নেই: চুপচাপ বাদ
+    }
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name.startsWith('.')) continue;
+      add(siteFromDir(path.join(base, e.name), e.name, '', base));
+    }
   }
+  for (const c of customSiteList()) {
+    if (!dirExists(c.dir)) continue; // ড্রাইভ/ফোল্ডার নেই: চুপচাপ বাদ
+    const site = siteFromDir(c.dir, path.basename(c.dir), c.name, '');
+    if (site) {
+      site.custom = true;
+      add(site);
+    }
+  }
+  siteClashes = clashes;
   return sites;
 }
+const siteNameUsed = (name) => withToolSites(scanSites()).some((x) => x.name === name);
 
 // ---------- Adminer (ব্রাউজারে ডাটাবেস দেখার টুল) ----------
 const ADMINER_DOMAIN = `adminer.${TLD}`;
@@ -3212,9 +3277,10 @@ ipcMain.handle('site:setShare', async (_event, domain, on, portRaw) => {
 
 const publicSites = (sites) => [
   { name: 'localhost', domain: 'localhost', root: WWW_DIR, system: false, url: siteUrl('localhost'), php: defaultPhpVersion(), phpPinned: '', sessionMin: 0, phpIni: {}, enabled: true },
-  ...sites.map(({ name, domain, root, system, disabled, node }) => ({
+  ...sites.map(({ name, domain, root, system, disabled, node, custom }) => ({
     name,
     node: !!node,
+    custom: !!custom,
     enabled: !disabled,
     domain,
     root,
@@ -3443,7 +3509,7 @@ async function installLaravel(dest, name, dbName, engine) {
   fs.mkdirSync(env.COMPOSER_HOME, { recursive: true });
   const label = tr('Laravel বানানো হচ্ছে', 'Creating Laravel');
   sendStatus(label + '... ' + tr('(প্রথমবার কয়েক মিনিট লাগতে পারে)', '(the first time can take a few minutes)'));
-  await runPhp(phpExe, [phar, 'create-project', 'laravel/laravel', dest, '--prefer-dist', '--no-interaction', '--no-progress'], { cwd: WWW_DIR, env, label });
+  await runPhp(phpExe, [phar, 'create-project', 'laravel/laravel', dest, '--prefer-dist', '--no-interaction', '--no-progress'], { cwd: path.dirname(dest), env, label });
 
   // .env ঠিক করা: ডাটাবেস, APP_URL, সেশনের মেয়াদ
   const envFile = path.join(dest, '.env');
@@ -3584,18 +3650,21 @@ export default function Home() {
   }
 }
 
-ipcMain.handle('site:create', async (_event, kind, rawName, rawDb) => {
+ipcMain.handle('site:create', async (_event, kind, rawName, rawDb, rawWhere) => {
   const fail = (m) => ({ ok: false, message: m });
   if (busy) return fail(tr('একটা কাজ চলছে, একটু অপেক্ষা করুন...', 'A task is running, please wait...'));
   const name = siteSlug(rawName);
   if (!name) return fail(tr('সমস্যা: সাইটের নাম দিন (a-z, 0-9, -)', 'Error: enter a site name (a-z, 0-9, -)'));
   if (!['blank', 'wordpress', 'laravel', ...NODE_KINDS].includes(kind)) return fail(tr('সমস্যা: অজানা ধরন', 'Error: unknown type'));
-  const dest = path.join(WWW_DIR, name);
+  const base = pickWwwBase(rawWhere);
+  if (!base) return fail(tr('সমস্যা: এই ফোল্ডারটা www-র তালিকায় নেই', 'Error: this folder is not in the www list'));
+  const dest = path.join(base, name);
   if (fs.existsSync(dest)) return fail(tr(`সমস্যা: ${name} নামে ফোল্ডার আগে থেকেই আছে`, `Error: a folder named ${name} already exists`));
+  if (siteNameUsed(name)) return fail(tr(`সমস্যা: ${name} নামে সাইট অন্য জায়গায় আগে থেকেই আছে`, `Error: a site named ${name} already exists somewhere else`));
   busy = true;
   let laravelInfo = null;
   try {
-    fs.mkdirSync(WWW_DIR, { recursive: true });
+    fs.mkdirSync(base, { recursive: true });
     if (kind === 'blank') {
       fs.mkdirSync(dest, { recursive: true });
       fs.writeFileSync(path.join(dest, 'index.php'), `<?php\necho '<h1>${name}.test</h1><p>PHP ' . PHP_VERSION . '</p>';\n`);
@@ -3687,7 +3756,7 @@ function parseGitUrl(raw) {
   return { url: s, repo: siteSlug(last.replace(/\.git$/i, '')) };
 }
 
-ipcMain.handle('site:gitClone', async (_event, rawUrl, rawName, rawBranch, rawToken) => {
+ipcMain.handle('site:gitClone', async (_event, rawUrl, rawName, rawBranch, rawToken, rawWhere) => {
   const fail = (m) => ({ ok: false, message: m });
   if (busy) return fail(tr('একটা কাজ চলছে, একটু অপেক্ষা করুন...', 'A task is running, please wait...'));
   const p = parseGitUrl(rawUrl);
@@ -3704,13 +3773,16 @@ ipcMain.handle('site:gitClone', async (_event, rawUrl, rawName, rawBranch, rawTo
   }
   const name = siteSlug(rawName) || p.repo;
   if (!name) return fail(tr('সমস্যা: সাইটের নাম দিন (a-z, 0-9, -)', 'Error: enter a site name (a-z, 0-9, -)'));
-  const dest = path.join(WWW_DIR, name);
+  const base = pickWwwBase(rawWhere);
+  if (!base) return fail(tr('সমস্যা: এই ফোল্ডারটা www-র তালিকায় নেই', 'Error: this folder is not in the www list'));
+  const dest = path.join(base, name);
+  if (!fs.existsSync(dest) && siteNameUsed(name)) return fail(tr(`সমস্যা: ${name} নামে সাইট অন্য জায়গায় আগে থেকেই আছে (কিছু বদলানো হয়নি)`, `Error: a site named ${name} already exists somewhere else (nothing was changed)`));
   if (fs.existsSync(dest)) return fail(tr(`সমস্যা: ${name} নামে ফোল্ডার আগে থেকেই আছে (কিছু বদলানো হয়নি)`, `Error: a folder named ${name} already exists (nothing was changed)`));
   const git = findGitExe();
   if (!git) return fail(tr('সমস্যা: এই কম্পিউটারে Git পাওয়া যায়নি। আগে Git for Windows ইনস্টল করুন (git-scm.com), তারপর আবার চেষ্টা করুন', 'Error: Git was not found on this computer. Install Git for Windows first (git-scm.com), then try again'));
   busy = true;
   try {
-    fs.mkdirSync(WWW_DIR, { recursive: true });
+    fs.mkdirSync(base, { recursive: true });
     const label = 'Git clone';
     sendStatus(label + '...');
     const args = ['-c', 'core.longpaths=true', '-c', 'core.askPass=', 'clone', '--progress', ...(branch ? ['--branch', branch] : []), '--', p.url, dest];
@@ -3726,7 +3798,7 @@ ipcMain.handle('site:gitClone', async (_event, rawUrl, rawName, rawBranch, rawTo
       mask = [token, basic];
     }
     try {
-      await runPhp(git, args, { cwd: WWW_DIR, env: gitEnv, label, timeoutMs: 15 * 60 * 1000, mask });
+      await runPhp(git, args, { cwd: path.dirname(dest), env: gitEnv, label, timeoutMs: 15 * 60 * 1000, mask });
     } catch (e) {
       fs.rmSync(dest, { recursive: true, force: true }); // dest আগে ছিল না, তাই আধা-clone মুছলে কিছু হারায় না
       if (/Authentication failed|could not read Username|Repository not found|error: 40[13]|Access denied/i.test(String(e.message))) {
@@ -5439,6 +5511,76 @@ ipcMain.handle('www:open', () => {
   return shell.openPath(WWW_DIR);
 });
 
+// ---------- আরও www ফোল্ডার ও আলাদা পথের সাইট (Settings + সাইটসমূহ পাতা) ----------
+// তালিকা বদলালে renderer পরে sites:refresh চালায় (hosts + vhost নতুন করে বানায়)। এখানে কোনো ফাইল মোছা হয় না।
+ipcMain.handle('www:extraList', () => {
+  scanSites(); // siteClashes নতুন করে ভরে
+  return {
+    main: WWW_DIR,
+    extra: extraWwwDirs().map((dir) => ({ dir, exists: dirExists(dir) })),
+    custom: customSiteList().map((c) => ({ name: c.name, dir: c.dir, exists: dirExists(c.dir) })),
+    clashes: siteClashes,
+  };
+});
+
+ipcMain.handle('www:addExtra', async () => {
+  const fail = (m) => ({ ok: false, message: m });
+  const r = await dialog.showOpenDialog(win, {
+    title: tr('আরও একটা www ফোল্ডার বেছে নিন', 'Choose another www folder'),
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (r.canceled || !r.filePaths[0]) return { ok: false };
+  const dir = path.resolve(r.filePaths[0]);
+  if (isDriveRoot(dir)) return fail(tr('সমস্যা: পুরো ড্রাইভ নয়, একটা ফোল্ডার বেছে নিন', 'Error: choose a folder, not a whole drive'));
+  if (ROOT_DIR && samePath(dir, ROOT_DIR)) return fail(tr('সমস্যা: এটা অ্যাপের ইনস্টল ফোল্ডার, সাইটের ফোল্ডার হিসেবে নেওয়া যায় না', 'Error: this is the app install folder, it cannot be a website folder'));
+  const known = allWwwDirs();
+  if (known.some((b) => samePath(b, dir))) return fail(tr('সমস্যা: ফোল্ডারটা আগে থেকেই তালিকায় আছে', 'Error: this folder is already in the list'));
+  if (known.some((b) => pathInside(dir, b))) return fail(tr('সমস্যা: ফোল্ডারটা আরেকটা www ফোল্ডারের ভেতরে, ওটার সাইট এমনিতেই ধরা হয়', 'Error: this folder is inside another www folder, its sites are already picked up'));
+  if (known.some((b) => pathInside(b, dir))) return fail(tr('সমস্যা: ফোল্ডারটার ভেতরে আরেকটা www ফোল্ডার আছে', 'Error: this folder contains another www folder'));
+  if (customSiteList().some((c) => samePath(c.dir, dir) || pathInside(c.dir, dir))) return fail(tr('সমস্যা: ফোল্ডারটার ভেতরে আলাদা পথের একটা সাইট আছে', 'Error: this folder contains a custom-folder site'));
+  settings.wwwExtra = [...extraWwwDirs(), dir];
+  saveSettings(settings);
+  return { ok: true, message: tr(`${dir} যোগ হয়েছে।`, `${dir} added.`) };
+});
+
+ipcMain.handle('www:removeExtra', (_event, dir) => {
+  const before = extraWwwDirs();
+  const next = before.filter((d) => !samePath(d, String(dir || '')));
+  if (next.length === before.length) return { ok: false, message: tr('সমস্যা: ফোল্ডারটা তালিকায় নেই', 'Error: the folder is not in the list') };
+  settings.wwwExtra = next;
+  saveSettings(settings);
+  return { ok: true, message: tr('তালিকা থেকে বাদ দেওয়া হয়েছে (ফাইল মোছা হয়নি)।', 'Removed from the list (no files were deleted).') };
+});
+
+ipcMain.handle('site:addCustom', async (_event, rawName) => {
+  const fail = (m) => ({ ok: false, message: m });
+  const r = await dialog.showOpenDialog(win, {
+    title: tr('সাইট হিসেবে যোগ করার ফোল্ডার বেছে নিন', 'Choose the folder to add as a site'),
+    properties: ['openDirectory'],
+  });
+  if (r.canceled || !r.filePaths[0]) return { ok: false };
+  const dir = path.resolve(r.filePaths[0]);
+  const name = siteSlug(rawName) || siteSlug(path.basename(dir));
+  if (!name) return fail(tr('সমস্যা: সাইটের নাম দিন (a-z, 0-9, -)', 'Error: enter a site name (a-z, 0-9, -)'));
+  if (isDriveRoot(dir)) return fail(tr('সমস্যা: পুরো ড্রাইভ নয়, একটা ফোল্ডার বেছে নিন', 'Error: choose a folder, not a whole drive'));
+  if (ROOT_DIR && samePath(dir, ROOT_DIR)) return fail(tr('সমস্যা: এটা অ্যাপের ইনস্টল ফোল্ডার, সাইট হিসেবে নেওয়া যায় না', 'Error: this is the app install folder, it cannot be a site'));
+  if (allWwwDirs().some((b) => samePath(b, dir) || pathInside(dir, b) || pathInside(b, dir))) return fail(tr('সমস্যা: ফোল্ডারটা কোনো www ফোল্ডারের ভেতরে (বা ভেতরে www আছে), আলাদা করে যোগ লাগে না', 'Error: this folder is inside a www folder (or contains one), no need to add it separately'));
+  if (customSiteList().some((c) => samePath(c.dir, dir) || pathInside(dir, c.dir) || pathInside(c.dir, dir))) return fail(tr('সমস্যা: এই ফোল্ডার (বা তার সাথে জড়ানো ফোল্ডার) আগে থেকেই সাইট হিসেবে আছে', 'Error: this folder (or one overlapping it) is already a site'));
+  if (siteNameUsed(name)) return fail(tr(`সমস্যা: ${name} নামে সাইট আগে থেকেই আছে, অন্য নাম দিন`, `Error: a site named ${name} already exists, use another name`));
+  settings.siteExtra = [...customSiteList(), { name, dir }];
+  saveSettings(settings);
+  return { ok: true, message: tr(`${name}.${TLD} যোগ হয়েছে (${dir})।`, `${name}.${TLD} added (${dir}).`) };
+});
+
+ipcMain.handle('site:removeCustom', (_event, name) => {
+  const before = customSiteList();
+  const next = before.filter((c) => c.name !== String(name || ''));
+  if (next.length === before.length) return { ok: false, message: tr('সমস্যা: সাইটটা তালিকায় নেই', 'Error: the site is not in the list') };
+  settings.siteExtra = next;
+  saveSettings(settings);
+  return { ok: true, message: tr('তালিকা থেকে বাদ দেওয়া হয়েছে (ফাইল মোছা হয়নি)।', 'Removed from the list (no files were deleted).') };
+});
+
 // প্রথমবার চালালে www ফোল্ডার কোথায় হবে জিজ্ঞেস করা
 // (async: window পুরো লোড হওয়ার পর দেখানো হয়, নাহলে window ফাঁকা থাকে)
 async function askWwwFolderFirstRun() {
@@ -5619,12 +5761,12 @@ const RESTORED_SITE_RE = /-restored(-\d+)?$/;
 function dbHintsForRenamed(results) {
   try {
     const renamed = (results || []).filter((x) => x && x.ok && x.action === 'renamed' && x.name && x.final);
-    if (!renamed.length || !fs.existsSync(WWW_DIR)) return false;
+    if (!renamed.length) return false;
     const unq = (v) => String(v).trim().replace(/^(['"])(.*)\1$/, '$2');
     const used = []; // { folder, db }
-    for (const e of fs.readdirSync(WWW_DIR, { withFileTypes: true })) {
-      if (!e.isDirectory()) continue;
-      const dir = path.join(WWW_DIR, e.name);
+    const projDirs = scanSites().filter((x) => !x.system).map((x) => ({ name: path.basename(x.dir), dir: x.dir }));
+    for (const e of projDirs) {
+      const dir = e.dir;
       let db = '';
       let file = '';
       try {
@@ -5669,8 +5811,9 @@ function dbHintsForRenamed(results) {
 // Restore-এর পর "-restored" কপির কনফিগ পুরোনো নামে রয়ে গেছে কিনা শুধু পড়ে বলে দেয় (কোনো ফাইল বদলায় না)।
 function restoredConfigHints(origName, finalName) {
   const out = [];
-  const dir = path.join(WWW_DIR, finalName);
   const slug = siteSlug(finalName);
+  const hitSite = scanSites().find((x) => x.name === slug && !x.system);
+  const dir = hitSite ? hitSite.dir : path.join(WWW_DIR, finalName);
   const unq = (v) => String(v).trim().replace(/^(['"])(.*)\1$/, '$2');
   try {
     const envFile = path.join(dir, '.env');
@@ -5754,7 +5897,7 @@ async function restoreWwwRun(opts) {
       try {
         const slug = f.toLowerCase().replace(/\s+/g, '-');
         const s = scanSites().find((x) => x.name === slug && x.node);
-        if (s && !fs.existsSync(path.join(WWW_DIR, f, 'node_modules'))) {
+        if (s && !fs.existsSync(path.join(s.dir, 'node_modules'))) {
           const ir = await installNodeDeps(s.domain);
           r.npm.push({ site: f, ok: !!ir.ok, message: ir.message || '' });
         }
@@ -5902,8 +6045,8 @@ ipcMain.handle('restore:fixDb', (_e, o) => {
     const NAME_RE = /^[A-Za-z0-9_$-]{1,64}$/;
     if (!file || !NAME_RE.test(from) || !NAME_RE.test(to) || from === to) return { ok: false, message: tr('অনুরোধটা ঠিক নেই, কিছু বদলানো হয়নি।', 'Invalid request, nothing changed.') };
     if (!/^[A-Za-z0-9._ -]+$/.test(folder) || folder.startsWith('.') || !RESTORED_SITE_RE.test(folder)) return { ok: false, message: tr('শুধু \"-restored\" সাইট বদলানো যায়।', 'Only \"-restored\" sites can be changed.') };
-    const dir = path.join(WWW_DIR, folder);
-    if (path.dirname(dir) !== path.resolve(WWW_DIR) && path.dirname(dir) !== WWW_DIR) return { ok: false, message: tr('ফোল্ডারটা www-র ভেতরে নেই।', 'The folder is not inside www.') };
+    const dir = allWwwDirs().map((b) => path.join(b, folder)).find((d) => fs.existsSync(d)) || path.join(WWW_DIR, folder);
+    if (!allWwwDirs().some((b) => samePath(path.dirname(dir), b))) return { ok: false, message: tr('ফোল্ডারটা www-র ভেতরে নেই।', 'The folder is not inside www.') };
     const f = path.join(dir, file);
     if (!fs.existsSync(f)) return { ok: false, message: tr(`${folder}\\${file} পাওয়া যায়নি।`, `${folder}\\${file} was not found.`) };
     const txt = fs.readFileSync(f, 'utf8');
@@ -5976,8 +6119,8 @@ ipcMain.handle('restore:other', async (_e, opts) => {
   }
   try {
     if (res && res.ok && !busy) {
-      const wr = path.resolve(WWW_DIR).toLowerCase() + path.sep;
-      const inWww = (res.results || []).some((x) => x && x.ok && x.target && (path.resolve(String(x.target)).toLowerCase() + path.sep).startsWith(wr));
+      const wrs = allWwwDirs().map((b) => path.resolve(b).toLowerCase() + path.sep);
+      const inWww = (res.results || []).some((x) => x && x.ok && x.target && wrs.some((wr) => (path.resolve(String(x.target)).toLowerCase() + path.sep).startsWith(wr)));
       if (inWww) {
         busy = true;
         try {

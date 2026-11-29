@@ -178,6 +178,7 @@ async function setLang(lang) {
   for (const k of Object.keys(nodeUi)) delete nodeUi[k];
   await refreshAll();
   loadSites();
+  loadWwwExtra();
   if (currentPage === 'tools') loadTools();
   if (currentPage === 'backup') bkLoad();
 }
@@ -1139,7 +1140,7 @@ function createSite(kind) {
     work(e.currentTarget, async () => {
       const name = $('newSiteName').value;
       setStatus(t('starting'));
-      const r = await window.api.createSite(kind, name, $('newSiteDb').value);
+      const r = await window.api.createSite(kind, name, $('newSiteDb').value, $('newSiteWhere').value);
       setStatus(r.message);
       if (r.ok) {
         $('newSiteName').value = '';
@@ -1153,7 +1154,7 @@ $('newNode').addEventListener('click', (e) =>
   work(e.currentTarget, async () => {
     const name = $('newSiteName').value;
     setStatus(t('starting'));
-    const r = await window.api.createSite($('newNodeKind').value, name);
+    const r = await window.api.createSite($('newNodeKind').value, name, '', $('newSiteWhere').value);
     setStatus(r.message);
     if (!r.ok) return;
     $('newSiteName').value = '';
@@ -1179,7 +1180,7 @@ $('newGit').addEventListener('click', (e) =>
     setStatus(t('starting'));
     const tk = $('gitToken').value;
     $('gitToken').value = ''; // টোকেন ঘরে থাকে না: সফল বা ব্যর্থ, দুই ক্ষেত্রেই খালি
-    const r = await window.api.gitCloneSite($('gitUrl').value, $('newSiteName').value, $('gitBranch').value, tk);
+    const r = await window.api.gitCloneSite($('gitUrl').value, $('newSiteName').value, $('gitBranch').value, tk, $('newSiteWhere').value);
     setStatus(r.message);
     if (!r.ok) return;
     $('gitUrl').value = '';
@@ -1237,6 +1238,97 @@ $('newWp').addEventListener('click', createSite('wordpress'));
 $('newLaravel').addEventListener('click', createSite('laravel'));
 
 // ---------- সেটিংস: ফোল্ডার ----------
+// ---------- আরও www ফোল্ডার ও আলাদা পথের সাইট ----------
+// Settings-এ দুটো তালিকা (যোগ/বাদ; বাদ দিলে শুধু তালিকা থেকে যায়, ফাইল মোছে না) + নতুন সাইটের "এখানে বানান" ড্রপডাউন (অতিরিক্ত ফোল্ডার থাকলেই দেখায়)
+async function loadWwwExtra() {
+  let st = null;
+  try {
+    st = await window.api.wwwExtraList();
+  } catch {}
+  if (!st) return;
+  const sel = $('newSiteWhere');
+  const prev = sel.value;
+  sel.textContent = '';
+  sel.append(el('option', { value: '', textContent: t('sites.new.where', st.main), title: st.main }));
+  for (const x of st.extra) sel.append(el('option', { value: x.dir, textContent: t('sites.new.where', x.dir), title: x.dir }));
+  sel.value = [...sel.options].some((o) => o.value === prev) ? prev : '';
+  sel.hidden = st.extra.length === 0;
+
+  const entry = (text, missing, onOpen, onRemove, removeLabel) =>
+    el(
+      'div',
+      { className: 'row' },
+      el('div', { className: 'pathbox', textContent: text + (missing ? '  ⚠ ' + t('settings.www2.missing') : ''), style: 'flex:1; min-width:0' }),
+      onOpen ? el('button', { className: 'btn sm', textContent: '📁', onclick: onOpen }) : null,
+      el('button', {
+        className: 'btn sm danger',
+        textContent: removeLabel,
+        onclick: (e) => work(e.currentTarget, onRemove),
+      })
+    );
+  const reload = async (msg) => {
+    const rr = await window.api.refreshSites();
+    renderSites(rr.sites, await window.api.listPhp());
+    await loadWwwExtra();
+    setStatus([msg, rr.message].filter(Boolean).join(' '));
+  };
+
+  const l1 = $('wwwExtraList');
+  l1.textContent = '';
+  if (!st.extra.length) l1.append(el('div', { className: 'hint', textContent: t('settings.www2.none') }));
+  for (const x of st.extra) {
+    l1.append(
+      entry(x.dir, !x.exists, () => window.api.openPath(x.dir), async () => {
+        const r = await window.api.removeWwwExtra(x.dir);
+        await reload(r.message);
+      }, t('settings.www2.remove'))
+    );
+  }
+  const l2 = $('siteExtraList');
+  l2.textContent = '';
+  if (!st.custom.length) l2.append(el('div', { className: 'hint', textContent: t('settings.site2.none') }));
+  for (const c of st.custom) {
+    l2.append(
+      entry(c.name + ' → ' + c.dir, !c.exists, () => window.api.openPath(c.dir), async () => {
+        const r = await window.api.removeCustomSite(c.name);
+        await reload(r.message);
+      }, t('settings.www2.remove'))
+    );
+  }
+  const cl = $('wwwClash');
+  if (st.clashes && st.clashes.length) {
+    cl.textContent = t('settings.www2.clash', st.clashes.map((x) => x.name + ' (' + x.dir + ')').join(', '));
+    cl.hidden = false;
+  } else cl.hidden = true;
+}
+$('addWwwExtra').addEventListener('click', (e) =>
+  work(e.currentTarget, async () => {
+    const r = await window.api.addWwwExtra();
+    if (!r.ok) {
+      if (r.message) setStatus(r.message);
+      return;
+    }
+    const rr = await window.api.refreshSites();
+    renderSites(rr.sites, await window.api.listPhp());
+    await loadWwwExtra();
+    setStatus([r.message, rr.message].filter(Boolean).join(' '));
+  })
+);
+$('newExisting').addEventListener('click', (e) =>
+  work(e.currentTarget, async () => {
+    const r = await window.api.addCustomSite($('newSiteName').value);
+    if (!r.ok) {
+      if (r.message) setStatus(r.message);
+      return;
+    }
+    $('newSiteName').value = '';
+    const rr = await window.api.refreshSites();
+    renderSites(rr.sites, await window.api.listPhp());
+    await loadWwwExtra();
+    setStatus([r.message, rr.message].filter(Boolean).join(' '));
+  })
+);
+
 $('changeWww').addEventListener('click', (e) =>
   work(e.currentTarget, async () => {
     const r = await window.api.chooseWww();
@@ -1244,6 +1336,7 @@ $('changeWww').addEventListener('click', (e) =>
     if (r.message) setStatus(r.message);
     else if (r.ok) setStatus(t('folder.changed'));
     loadSites();
+    loadWwwExtra();
   })
 );
 $('openWww').addEventListener('click', () => window.api.openWww());
@@ -2173,6 +2266,7 @@ window.api.onStatus(setStatus);
 window.api.onWwwChanged((p) => {
   $('wwwPath').textContent = p;
   loadSites();
+  loadWwwExtra();
 });
 window.api.onRootChanged((p) => ($('rootPath').textContent = p));
 // প্রথমবারের ভাষা-ডায়ালগে বাছা ভাষা (main.js পাঠায়)
@@ -3419,6 +3513,7 @@ window.api.getWww().then((p) => ($('wwwPath').textContent = p));
 window.api.getRoot().then((p) => ($('rootPath').textContent = p));
 window.api.getPort().then((p) => (portInput.value = p));
 loadSites();
+loadWwwExtra();
 loadMysqlPw();
 loadMariadbPw();
 loadPgPw();
