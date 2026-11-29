@@ -3317,6 +3317,10 @@ ipcMain.handle('sites:refresh', async () => {
       message = tr(`${n}টা সাইট পাওয়া গেছে (ওয়েব সার্ভার চালু করলে কাজ করবে)`, `${n} site(s) found (they will work once a web server is started)`);
     }
     if (!h.ok) message += hostsFailNote(h);
+    if (siteClashes.length) {
+      const list = siteClashes.map((c) => `${c.name} (${c.dir})`).join(', ');
+      message += tr(` · ⚠ একই নামের কারণে ${siteClashes.length}টা বাদ পড়েছে (মূল ফোল্ডারেরটা আগে): ${list}`, ` · ⚠ ${siteClashes.length} skipped because the name is already used (the main folder wins): ${list}`);
+    }
     return { sites: publicSites(sites), message };
   } catch (err) {
     return { sites: publicSites(withToolSites(scanSites())), message: tr('সমস্যা: ', 'Error: ') + err.message };
@@ -5523,6 +5527,28 @@ ipcMain.handle('www:extraList', () => {
   };
 });
 
+// অতিরিক্ত www ফোল্ডার হিসেবে নেওয়ার আগের পরীক্ষা: সমস্যা থাকলে বার্তা, ঠিক থাকলে খালি স্ট্রিং (বাছাই ডায়ালগ ও backup restore দুই জায়গায় একই নিয়ম)
+function extraWwwProblem(dir) {
+  if (isDriveRoot(dir)) return tr('সমস্যা: পুরো ড্রাইভ নয়, একটা ফোল্ডার বেছে নিন', 'Error: choose a folder, not a whole drive');
+  if (ROOT_DIR && samePath(dir, ROOT_DIR)) return tr('সমস্যা: এটা অ্যাপের ইনস্টল ফোল্ডার, সাইটের ফোল্ডার হিসেবে নেওয়া যায় না', 'Error: this is the app install folder, it cannot be a website folder');
+  const known = allWwwDirs();
+  if (known.some((b) => samePath(b, dir))) return tr('সমস্যা: ফোল্ডারটা আগে থেকেই তালিকায় আছে', 'Error: this folder is already in the list');
+  if (known.some((b) => pathInside(dir, b))) return tr('সমস্যা: ফোল্ডারটা আরেকটা www ফোল্ডারের ভেতরে, ওটার সাইট এমনিতেই ধরা হয়', 'Error: this folder is inside another www folder, its sites are already picked up');
+  if (known.some((b) => pathInside(b, dir))) return tr('সমস্যা: ফোল্ডারটার ভেতরে আরেকটা www ফোল্ডার আছে', 'Error: this folder contains another www folder');
+  if (customSiteList().some((c) => samePath(c.dir, dir) || pathInside(c.dir, dir))) return tr('সমস্যা: ফোল্ডারটার ভেতরে আলাদা পথের একটা সাইট আছে', 'Error: this folder contains a custom-folder site');
+  return '';
+}
+// আলাদা পথের সাইট হিসেবে নেওয়ার আগের পরীক্ষা (name আগেই siteSlug করা)
+function customSiteProblem(name, dir) {
+  if (!name) return tr('সমস্যা: সাইটের নাম দিন (a-z, 0-9, -)', 'Error: enter a site name (a-z, 0-9, -)');
+  if (isDriveRoot(dir)) return tr('সমস্যা: পুরো ড্রাইভ নয়, একটা ফোল্ডার বেছে নিন', 'Error: choose a folder, not a whole drive');
+  if (ROOT_DIR && samePath(dir, ROOT_DIR)) return tr('সমস্যা: এটা অ্যাপের ইনস্টল ফোল্ডার, সাইট হিসেবে নেওয়া যায় না', 'Error: this is the app install folder, it cannot be a site');
+  if (allWwwDirs().some((b) => samePath(b, dir) || pathInside(dir, b) || pathInside(b, dir))) return tr('সমস্যা: ফোল্ডারটা কোনো www ফোল্ডারের ভেতরে (বা ভেতরে www আছে), আলাদা করে যোগ লাগে না', 'Error: this folder is inside a www folder (or contains one), no need to add it separately');
+  if (customSiteList().some((c) => samePath(c.dir, dir) || pathInside(dir, c.dir) || pathInside(c.dir, dir))) return tr('সমস্যা: এই ফোল্ডার (বা তার সাথে জড়ানো ফোল্ডার) আগে থেকেই সাইট হিসেবে আছে', 'Error: this folder (or one overlapping it) is already a site');
+  if (siteNameUsed(name)) return tr(`সমস্যা: ${name} নামে সাইট আগে থেকেই আছে, অন্য নাম দিন`, `Error: a site named ${name} already exists, use another name`);
+  return '';
+}
+
 ipcMain.handle('www:addExtra', async () => {
   const fail = (m) => ({ ok: false, message: m });
   const r = await dialog.showOpenDialog(win, {
@@ -5531,13 +5557,8 @@ ipcMain.handle('www:addExtra', async () => {
   });
   if (r.canceled || !r.filePaths[0]) return { ok: false };
   const dir = path.resolve(r.filePaths[0]);
-  if (isDriveRoot(dir)) return fail(tr('সমস্যা: পুরো ড্রাইভ নয়, একটা ফোল্ডার বেছে নিন', 'Error: choose a folder, not a whole drive'));
-  if (ROOT_DIR && samePath(dir, ROOT_DIR)) return fail(tr('সমস্যা: এটা অ্যাপের ইনস্টল ফোল্ডার, সাইটের ফোল্ডার হিসেবে নেওয়া যায় না', 'Error: this is the app install folder, it cannot be a website folder'));
-  const known = allWwwDirs();
-  if (known.some((b) => samePath(b, dir))) return fail(tr('সমস্যা: ফোল্ডারটা আগে থেকেই তালিকায় আছে', 'Error: this folder is already in the list'));
-  if (known.some((b) => pathInside(dir, b))) return fail(tr('সমস্যা: ফোল্ডারটা আরেকটা www ফোল্ডারের ভেতরে, ওটার সাইট এমনিতেই ধরা হয়', 'Error: this folder is inside another www folder, its sites are already picked up'));
-  if (known.some((b) => pathInside(b, dir))) return fail(tr('সমস্যা: ফোল্ডারটার ভেতরে আরেকটা www ফোল্ডার আছে', 'Error: this folder contains another www folder'));
-  if (customSiteList().some((c) => samePath(c.dir, dir) || pathInside(c.dir, dir))) return fail(tr('সমস্যা: ফোল্ডারটার ভেতরে আলাদা পথের একটা সাইট আছে', 'Error: this folder contains a custom-folder site'));
+  const problem = extraWwwProblem(dir);
+  if (problem) return fail(problem);
   settings.wwwExtra = [...extraWwwDirs(), dir];
   saveSettings(settings);
   return { ok: true, message: tr(`${dir} যোগ হয়েছে।`, `${dir} added.`) };
@@ -5561,12 +5582,8 @@ ipcMain.handle('site:addCustom', async (_event, rawName) => {
   if (r.canceled || !r.filePaths[0]) return { ok: false };
   const dir = path.resolve(r.filePaths[0]);
   const name = siteSlug(rawName) || siteSlug(path.basename(dir));
-  if (!name) return fail(tr('সমস্যা: সাইটের নাম দিন (a-z, 0-9, -)', 'Error: enter a site name (a-z, 0-9, -)'));
-  if (isDriveRoot(dir)) return fail(tr('সমস্যা: পুরো ড্রাইভ নয়, একটা ফোল্ডার বেছে নিন', 'Error: choose a folder, not a whole drive'));
-  if (ROOT_DIR && samePath(dir, ROOT_DIR)) return fail(tr('সমস্যা: এটা অ্যাপের ইনস্টল ফোল্ডার, সাইট হিসেবে নেওয়া যায় না', 'Error: this is the app install folder, it cannot be a site'));
-  if (allWwwDirs().some((b) => samePath(b, dir) || pathInside(dir, b) || pathInside(b, dir))) return fail(tr('সমস্যা: ফোল্ডারটা কোনো www ফোল্ডারের ভেতরে (বা ভেতরে www আছে), আলাদা করে যোগ লাগে না', 'Error: this folder is inside a www folder (or contains one), no need to add it separately'));
-  if (customSiteList().some((c) => samePath(c.dir, dir) || pathInside(dir, c.dir) || pathInside(c.dir, dir))) return fail(tr('সমস্যা: এই ফোল্ডার (বা তার সাথে জড়ানো ফোল্ডার) আগে থেকেই সাইট হিসেবে আছে', 'Error: this folder (or one overlapping it) is already a site'));
-  if (siteNameUsed(name)) return fail(tr(`সমস্যা: ${name} নামে সাইট আগে থেকেই আছে, অন্য নাম দিন`, `Error: a site named ${name} already exists, use another name`));
+  const problem = customSiteProblem(name, dir);
+  if (problem) return fail(problem);
   settings.siteExtra = [...customSiteList(), { name, dir }];
   saveSettings(settings);
   return { ok: true, message: tr(`${name}.${TLD} যোগ হয়েছে (${dir})।`, `${name}.${TLD} added (${dir}).`) };
@@ -5664,6 +5681,8 @@ const backup = createBackup({
   rootDir: () => ROOT_DIR,
   toolsDir: () => TOOLS_DIR,
   wwwDir: () => WWW_DIR,
+  wwwExtraDirs: () => extraWwwDirs(), // অতিরিক্ত www ফোল্ডার (Task B): backup-এ আলাদা আর্কাইভ
+  customSites: () => customSiteList(), // আলাদা পথের সাইট [{ name, dir }]
   certsDir: () => certsDir(),
   settingsPath: () => SETTINGS_PATH,
   mysqlDir: () => SERVICES.mysql.dir,
@@ -5862,6 +5881,37 @@ function restoredConfigHints(origName, finalName) {
   return out;
 }
 // স্ট্যাটাস বারে শেষ লেখাটা (Restore www 99%, npm install চলছে...) বাসি থেকে যেত; কাজ শেষে একটা চূড়ান্ত বার্তা পাঠাই।
+// Restore-এর পর: ফেরানো অতিরিক্ত www ফোল্ডার / আলাদা পথের সাইট তালিকায় (settings) না থাকলে যোগ করা, নইলে সাইট হিসেবে দেখা যেত না।
+// wwwExtra/siteExtra backup থেকে আসে না (PC-নির্ভর পথ), তাই এখানে সাধারণ নিয়মেই যাচাই করে যোগ হয়। যোগ না হলে কারণ বলা হয়; ফাইল ঠিকই ফেরত থাকে, কিছু মোছা হয় না।
+function registerRestoredWww(r) {
+  const notes = [];
+  for (const d of r.registerWww || []) {
+    const dir = path.resolve(String(d));
+    if (allWwwDirs().some((b) => samePath(b, dir))) continue;
+    const problem = extraWwwProblem(dir);
+    if (problem) {
+      notes.push(tr(`${dir}: ফাইল ফেরত এসেছে, কিন্তু www ফোল্ডার হিসেবে যোগ হয়নি। ${problem}`, `${dir}: the files are back, but it was not added as a website folder. ${problem}`));
+      continue;
+    }
+    settings.wwwExtra = [...extraWwwDirs(), dir];
+    saveSettings(settings);
+    notes.push(tr(`${dir} আরও www ফোল্ডার হিসেবে যোগ হয়েছে`, `${dir} was added as a website folder`));
+  }
+  for (const c of r.registerSites || []) {
+    const dir = path.resolve(String(c.dir));
+    const name = siteSlug(c.name);
+    if (customSiteList().some((x) => x.name === name && samePath(x.dir, dir))) continue;
+    const problem = customSiteProblem(name, dir);
+    if (problem) {
+      notes.push(tr(`${dir}: ফাইল ফেরত এসেছে, কিন্তু সাইট হিসেবে যোগ হয়নি। ${problem} (সাইটসমূহ পাতার \"+ বিদ্যমান ফোল্ডার\" দিয়ে নিজে যোগ করা যাবে)`, `${dir}: the files are back, but it was not added as a site. ${problem} (you can add it yourself with "+ Existing folder" on the Sites page)`));
+      continue;
+    }
+    settings.siteExtra = [...customSiteList(), { name, dir }];
+    saveSettings(settings);
+    notes.push(tr(`${name}.${TLD} আলাদা পথের সাইট হিসেবে যোগ হয়েছে (${dir})`, `${name}.${TLD} was added as a custom-folder site (${dir})`));
+  }
+  return notes;
+}
 async function restoreWwwRun(opts) {
   try {
     if (busy) return { ok: false, message: tr('একটা কাজ চলছে, একটু অপেক্ষা করুন...', 'A task is running, please wait...') };
@@ -5869,9 +5919,14 @@ async function restoreWwwRun(opts) {
     const r = await backup.restoreWww({
       dir: typeof o.dir === 'string' ? o.dir : '',
       password: typeof o.password === 'string' ? o.password : '',
+      group: typeof o.group === 'string' ? o.group : '', // '' = মূল www, 'wwwx-N' = অতিরিক্ত www ফোল্ডার, 'site-N' = আলাদা পথের সাইট
       picks: Array.isArray(o.picks) ? o.picks.map((p) => ({ name: String(p && p.name), mode: p && p.mode === 'overwrite' ? 'overwrite' : 'rename' })) : [],
     });
     if (!r.ok || !r.folders || !r.folders.length) return r;
+    try {
+      const notes = registerRestoredWww(r);
+      if (notes.length) r.warnings = (r.warnings || []).concat(notes);
+    } catch (_) {}
     try {
       for (const x of r.results || []) {
         if (x.ok && x.action === 'renamed') {

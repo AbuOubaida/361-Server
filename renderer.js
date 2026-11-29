@@ -2843,11 +2843,12 @@ function rsItem(it) {
   if (it.mongodb) db.push('MongoDB' + (it.mongoDbs && it.mongoDbs.length ? ' (' + it.mongoDbs.join(', ') + ')' : ''));
   if (db.length) card.appendChild(rsLine(t('rs.has.db', db.join(', '))));
   if (has(/^www\./i)) card.appendChild(rsLine(t('rs.has.www', it.sites.length)));
+  if ((it.wwwExtra && it.wwwExtra.length) || (it.siteExtra && it.siteExtra.length)) card.appendChild(rsLine(t('rs.has.wwwx', (it.wwwExtra || []).length, (it.siteExtra || []).length)));
   if (has(/^settings\./i)) card.appendChild(rsLine(t('rs.has.settings')));
   if (it.extras.length) card.appendChild(rsLine(t('rs.has.extra', it.extras.map((x) => x.label).join(', '))));
   if (it.files.length) card.appendChild(rsLine(t('rs.files', it.files.map((f) => (f.exists ? f.name + ' (' + bkFmtBytes(f.size) + ')' : t('rs.missingFile', f.name))).join(', '))));
   card.appendChild(rsLine(it.dir));
-  if (it.manifest && has(/^www\./i)) rsWwwButton(it, card);
+  if (it.manifest && has(/^(www|wwwx-\d+|site-\d+)\./i)) rsWwwButton(it, card);
   if (it.manifest && has(/^database\./i) && it.mysqlDbs.length) rsDbButton(it, card, 'mysql');
   if (it.manifest && has(/^database\./i) && it.mariadbDbs && it.mariadbDbs.length) rsDbButton(it, card, 'mariadb');
   if (it.manifest && has(/^database\./i) && it.postgres) rsPgButton(it, card);
@@ -2919,8 +2920,9 @@ async function rsWwwOpen(it, panel) {
     panel.appendChild(rsLine('⚠ ' + ((info && info.message) || ''), 'info'));
     return;
   }
+  const groups = info.groups || [];
   if (!info.complete) panel.appendChild(rsLine('⚠ ' + t('rs.www.partial'), 'info'));
-  if (info.archive && /\.7z$/i.test(info.archive) && !info.sevenZip) panel.appendChild(rsLine('⚠ ' + t('rs.www.nosevenzip'), 'info'));
+  if (groups.some((g) => /\.7z$/i.test(g.archive || '')) && !info.sevenZip) panel.appendChild(rsLine('⚠ ' + t('rs.www.nosevenzip'), 'info'));
   panel.appendChild(rsLine(t('rs.www.auto')));
   if (info.excluded.length) panel.appendChild(rsLine(t('rs.www.excl', info.excluded.join(', '))));
   let pw = null;
@@ -2931,56 +2933,81 @@ async function rsWwwOpen(it, panel) {
   panel.appendChild(rsLine(t('rs.www.pick'), 'info'));
   const rows = [];
   panel.appendChild(rsSelectBar(rows));
-  for (const s of info.sites) {
-    const cb = el('input', { type: 'checkbox', checked: true });
-    const sel = s.exists
-      ? el(
-          'select',
-          { style: 'margin-left:8px;max-width:300px' },
-          el('option', { value: 'rename', textContent: t('rs.www.mode.rename') }),
-          el('option', { value: 'overwrite', textContent: t('rs.www.mode.over') })
-        )
-      : null;
-    const label = el('label', { style: 'display:inline-flex;align-items:center;gap:6px' }, cb, el('b', { textContent: s.name }), el('span', { className: 'hint', style: 'margin:0', textContent: s.exists ? t('rs.www.exists') : t('rs.www.new') }));
-    panel.appendChild(el('div', { style: 'margin:3px 0' }, label, sel));
-    rows.push({ name: s.name, cb, sel });
+  const grpLabel = (g) => (g.kind === 'wwwx' ? t('rs.www.grp.wwwx', g.label) : g.kind === 'site' ? t('rs.www.grp.site', g.label) : t('rs.www.grp.main', g.label));
+  for (const gr of groups) {
+    // একটাই মূল www থাকলে (পুরনো backup) আগের মতোই, আলাদা শিরোনাম ছাড়া
+    if (groups.length > 1 || gr.kind !== 'main') panel.appendChild(el('div', { style: 'margin-top:8px' }, el('b', { textContent: grpLabel(gr) })));
+    if (!gr.ok) {
+      panel.appendChild(rsLine('⚠ ' + t('rs.www.grp.bad', gr.reason || ''), 'info'));
+      continue;
+    }
+    for (const s of gr.sites) {
+      const cb = el('input', { type: 'checkbox', checked: true });
+      const sel = s.exists
+        ? el(
+            'select',
+            { style: 'margin-left:8px;max-width:300px' },
+            el('option', { value: 'rename', textContent: t('rs.www.mode.rename') }),
+            el('option', { value: 'overwrite', textContent: t('rs.www.mode.over') })
+          )
+        : null;
+      const note = gr.kind === 'site' ? (s.exists ? t('rs.www.site.exists') : t('rs.www.site.new')) : s.exists ? t('rs.www.exists') : t('rs.www.new');
+      const label = el('label', { style: 'display:inline-flex;align-items:center;gap:6px' }, cb, el('b', { textContent: s.name }), el('span', { className: 'hint', style: 'margin:0', textContent: note }));
+      panel.appendChild(el('div', { style: 'margin:3px 0' }, label, sel));
+      rows.push({ name: s.name, group: gr.id, cb, sel });
+    }
   }
   const out = el('div', {});
+  const show = (res, title) => {
+    if (title) out.appendChild(el('div', { style: 'margin-top:8px' }, el('b', { textContent: title })));
+    if (res.message) out.appendChild(rsLine((res.ok ? '' : '⚠ ') + res.message, 'info'));
+    for (const x of res.results || []) {
+      if (!x.ok) out.appendChild(rsLine('✗ ' + t('rs.www.res.fail', x.name, x.message || ''), 'info'));
+      else {
+        out.appendChild(rsLine('✓ ' + (x.action === 'renamed' ? t('rs.www.res.renamed', x.name, x.final) : x.action === 'merged' ? t('rs.www.res.merged', x.name) : t('rs.www.res.new', x.name)), 'info'));
+        for (const n of x.notes || []) out.appendChild(rsLine('   · ' + n));
+      }
+    }
+    for (const n of res.npm || []) out.appendChild(rsLine((n.ok ? '✓ ' + t('rs.www.npm.ok', n.site) : '✗ ' + t('rs.www.npm.fail', n.site, n.message)), 'info'));
+    for (const w of res.warnings || []) out.appendChild(rsLine('⚠ ' + w));
+    if (res.hostsNote) out.appendChild(rsLine('⚠ ' + res.hostsNote));
+  };
   const go = el('button', { className: 'btn sm primary', textContent: t('rs.www.go'), style: 'margin-top:8px' });
   go.addEventListener('click', (e) =>
     work(e.currentTarget, async () => {
-      const picks = rows.filter((x) => x.cb.checked).map((x) => ({ name: x.name, mode: x.sel ? x.sel.value : 'rename' }));
-      if (!picks.length) {
+      const chosen = rows.filter((x) => x.cb.checked);
+      if (!chosen.length) {
         out.textContent = '';
         out.appendChild(rsLine(t('rs.www.none'), 'info'));
         return;
       }
-      if (!confirm(t('rs.www.confirm', picks.length))) return;
+      if (!confirm(t('rs.www.confirm', chosen.length))) return;
       out.textContent = '';
       out.appendChild(rsLine(t('rs.www.running'), 'info'));
-      let res;
-      try {
-        res = await window.api.restoreWww({ dir: it.dir, password: pw ? pw.value : '', picks });
-      } catch (err) {
-        res = { ok: false, message: String(err && err.message ? err.message : err) };
+      const results = [];
+      for (const gid of [...new Set(chosen.map((x) => x.group))]) {
+        const gr = groups.find((x) => x.id === gid);
+        const picks = chosen.filter((x) => x.group === gid).map((x) => ({ name: x.name, mode: x.sel ? x.sel.value : 'rename' }));
+        let res;
+        try {
+          res = await window.api.restoreWww({ dir: it.dir, password: pw ? pw.value : '', group: gid, picks });
+        } catch (err) {
+          res = { ok: false, message: String(err && err.message ? err.message : err) };
+        }
+        results.push({ gr, res });
+        if (res.wrongPassword || res.needPassword) break; // পাসওয়ার্ড ভুল হলে বাকি অংশেও একই হবে
       }
       out.textContent = '';
-      if (res.message) out.appendChild(rsLine((res.ok ? '' : '⚠ ') + res.message, 'info'));
-      for (const x of res.results || []) {
-        if (!x.ok) out.appendChild(rsLine('✗ ' + t('rs.www.res.fail', x.name, x.message || ''), 'info'));
-        else {
-          out.appendChild(rsLine('✓ ' + (x.action === 'renamed' ? t('rs.www.res.renamed', x.name, x.final) : x.action === 'merged' ? t('rs.www.res.merged', x.name) : t('rs.www.res.new', x.name)), 'info'));
-          for (const n of x.notes || []) out.appendChild(rsLine('   · ' + n));
-        }
-      }
-      for (const n of res.npm || []) out.appendChild(rsLine((n.ok ? '✓ ' + t('rs.www.npm.ok', n.site) : '✗ ' + t('rs.www.npm.fail', n.site, n.message)), 'info'));
-      for (const w of res.warnings || []) out.appendChild(rsLine('⚠ ' + w));
-      if (res.hostsNote) out.appendChild(rsLine('⚠ ' + res.hostsNote));
+      for (const { gr, res } of results) show(res, groups.length > 1 && gr ? grpLabel(gr) : '');
       if (typeof loadSites === 'function') {
         try {
           loadSites();
         } catch {}
       }
+      // restore অতিরিক্ত ফোল্ডার/সাইট নিজে যোগ করতে পারে, তাই Settings-এর তালিকাও নতুন করে পড়ি
+      try {
+        loadWwwExtra();
+      } catch {}
     })
   );
   panel.appendChild(go);

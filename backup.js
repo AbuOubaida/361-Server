@@ -17,6 +17,17 @@ const dayOf = (d = new Date()) => stampOf(d).slice(0, 8);
 const SYSTEM_MYSQL_DBS = new Set(['information_schema', 'performance_schema', 'sys', 'mysql']);
 // www আর্কাইভে বাদ: নির্ভরতা/বিল্ড-ক্যাশ যা আবার তৈরি করা যায় (npm install, build) এবং Laravel লগ/ক্যাশ/সেশন/কম্পাইল-করা view।
 // vendor ইচ্ছে করে বাদ দেওয়া হয়নি (composer অফলাইনে না-ও চলতে পারে)। path-সহ প্যাটার্নে শুরুতে *\\ লাগে (Windows-এ টেস্টে প্রমাণিত 2026-11-12: -xr!*\\storage\\logs মেলে, -xr!storage\\logs মেলে না)।
+// Windows-এ fs.mkdirSync('H:\\', {recursive:true}) ড্রাইভ রুটে EPERM দেয় (Node-এর পরিচিত আচরণ)। রুট আগে থেকেই থাকলে কিছু করার নেই।
+function safeMkdir(dir) {
+  if (fs.existsSync(dir)) return;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (e) {
+    if (e && (e.code === 'EPERM' || e.code === 'EEXIST') && fs.existsSync(dir)) return;
+    throw e;
+  }
+}
+
 const WWW_EXCLUDES = ['node_modules', '.git', '.next', '*\\storage\\logs', '*\\storage\\framework\\cache', '*\\storage\\framework\\sessions', '*\\storage\\framework\\views'];
 
 // ---- পুরনো version রাখা (copy ফোল্ডার, ঐচ্ছিক) ----
@@ -26,7 +37,7 @@ const VERSIONS_DIR = '.versions';
 function moveToVersions(dst, rel, vdir) {
   const from = path.join(dst, rel);
   const to = path.join(vdir, rel);
-  fs.mkdirSync(path.dirname(to), { recursive: true });
+  safeMkdir(path.dirname(to));
   try {
     fs.renameSync(from, to);
   } catch {
@@ -765,7 +776,7 @@ function createBackup(ctx) {
 
   // incremental কপি, মুছে ফেলা ফাইল গন্তব্যে থেকে যায় (/MIR নয়, /E)। Windows: robocopy (০-৭ = সফল, ৮+ = ব্যর্থ)
   async function copyFolderIncremental(src, dst) {
-    fs.mkdirSync(dst, { recursive: true });
+    safeMkdir(dst);
     if (win) {
       const r = await run('robocopy', [src, dst, '/E', '/COPY:DAT', '/DCOPY:DAT', '/XJ', '/R:3', '/W:10', '/MT:8', '/NP', '/NFL', '/NDL'], {});
       if (r.code >= 8 || r.code < 0) return { ok: false, message: `robocopy failed (exit code ${r.code}): ` + (r.stdout + r.stderr).trim().slice(-300) };
@@ -901,7 +912,7 @@ function createBackup(ctx) {
   // ---------- Restore, step 1: list backups (READ ONLY, nothing is changed) ----------
   // One entry per backup folder (<root>\<YYYYMMDD-HHMMSS>\ with manifest.json). A folder without a readable manifest.json is still listed (manifest:false).
   function readBackupDir(dir, source) {
-    const item = { dir, stamp: path.basename(dir), source, manifest: true, complete: false, encrypted: false, created: '', files: [], missing: [], mysqlDbs: [], mariadbDbs: [], postgres: false, mongodb: false, mongoDbs: [], sites: [], extras: [], copyFolders: [], failedSteps: [], note: '' };
+    const item = { dir, stamp: path.basename(dir), source, manifest: true, complete: false, encrypted: false, created: '', files: [], missing: [], mysqlDbs: [], mariadbDbs: [], postgres: false, mongodb: false, mongoDbs: [], sites: [], wwwExtra: [], siteExtra: [], extras: [], copyFolders: [], failedSteps: [], note: '' };
     let m = null;
     try {
       m = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
@@ -920,6 +931,10 @@ function createBackup(ctx) {
       item.mongodb = !!m.mongodb;
       item.mongoDbs = Array.isArray(m.mongoDbs) ? m.mongoDbs.map(String) : [];
       item.sites = Array.isArray(m.sites) ? m.sites.map(String) : [];
+      // অতিরিক্ত www ফোল্ডার (wwwx-N আর্কাইভ) ও আলাদা পথের সাইট (site-N আর্কাইভ); পুরনো backup-এ এই দুটো নেই = খালি তালিকা
+      const okN = (x) => x && Number.isInteger(x.n) && x.n > 0 && x.n < 1000 && typeof x.path === 'string' && x.path;
+      item.wwwExtra = Array.isArray(m.wwwExtra) ? m.wwwExtra.filter(okN).map((x) => ({ n: x.n, path: x.path, sites: Array.isArray(x.sites) ? x.sites.map(String) : [] })) : [];
+      item.siteExtra = Array.isArray(m.siteExtra) ? m.siteExtra.filter((x) => okN(x) && typeof x.name === 'string' && x.name).map((x) => ({ n: x.n, name: x.name, path: x.path })) : [];
       item.failedSteps = Array.isArray(m.failedSteps) ? m.failedSteps.map(String) : [];
       item.copyFolders = Array.isArray(m.copyFolders) ? m.copyFolders.filter((c) => c && typeof c.label === 'string').map((c) => String(c.label)) : [];
       for (const k of Object.keys(m)) {
@@ -1122,6 +1137,31 @@ function createBackup(ctx) {
           if (a.ok) { step('Pack www', true, path.basename(a.file)); manifest.files.push(path.basename(a.file)); }
           else { step('Pack www', false, a.message); failed = true; }
         } else step('Pack www', 'skip', 'www folder not found');
+
+        // অতিরিক্ত www ফোল্ডার: প্রতিটা আলাদা আর্কাইভে (wwwx-N); আলাদা পথের সাইট: site-N। মূল www.7z আগের মতোই, কিছু বদলায়নি।
+        // wwwExclude-এর পথগুলো শুধু মূল www-র সাপেক্ষে, তাই এখানে শুধু সাধারণ বাদ-তালিকা (WWW_EXCLUDES)। ফোল্ডার/ড্রাইভ না থাকলে skip, backup ব্যর্থ হয় না।
+        const wxList = [];
+        let wxi = 0;
+        for (const dir of ctx.wwwExtraDirs ? ctx.wwwExtraDirs() : []) {
+          wxi++;
+          if (!dir || !fs.existsSync(dir)) { step('Pack www folder: ' + dir, 'skip', 'folder not found'); continue; }
+          let sites = [];
+          try { sites = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch {}
+          const a = await makeArchive(path.join(packDir, 'wwwx-' + wxi), dir, WWW_EXCLUDES, password);
+          if (a.ok) { step('Pack www folder: ' + dir, true, path.basename(a.file)); manifest.files.push(path.basename(a.file)); wxList.push({ n: wxi, path: dir, sites }); }
+          else { step('Pack www folder: ' + dir, false, a.message); failed = true; }
+        }
+        if (wxList.length) manifest.wwwExtra = wxList;
+        const csList = [];
+        let csi = 0;
+        for (const c of ctx.customSites ? ctx.customSites() : []) {
+          csi++;
+          if (!c || !c.dir || !fs.existsSync(c.dir)) { step('Pack site folder: ' + (c && c.name), 'skip', 'folder not found'); continue; }
+          const a = await makeArchive(path.join(packDir, 'site-' + csi), c.dir, WWW_EXCLUDES, password);
+          if (a.ok) { step('Pack site folder: ' + c.name, true, path.basename(a.file)); manifest.files.push(path.basename(a.file)); csList.push({ n: csi, name: c.name, path: c.dir }); }
+          else { step('Pack site folder: ' + c.name, false, a.message); failed = true; }
+        }
+        if (csList.length) manifest.siteExtra = csList;
       }
 
       // ৩) সার্টিফিকেট ও সেটিংস (প্রাইভেট কী ও পাসওয়ার্ড থাকে, তাই শুধু encrypted হলে)
@@ -1180,7 +1220,7 @@ function createBackup(ctx) {
             if (!c.ok) throw new Error(c.message);
             if (c.connected) connected.push(d);
           }
-          fs.mkdirSync(d.root, { recursive: true });
+          safeMkdir(d.root);
           // আগের রানের পড়ে থাকা .part ফোল্ডার আগে মোছা (ফাঁকা জায়গা বাড়ে, ফাঁকা-জায়গা পরীক্ষার আগেই)
           const pc = cleanPartFolders(d.root, stamp);
           if (pc.removed.length) log(`  removed ${pc.removed.length} leftover .part folder(s) on ${label}: ${pc.removed.join(', ')}`);
@@ -1189,14 +1229,14 @@ function createBackup(ctx) {
           if (free !== null && free < need + cfg.minFreeGb * 1073741824) throw new Error(`not enough free space (${Math.round(free / 1048576)} MB free, ${Math.round(need / 1048576)} MB needed)`);
           const part = path.join(d.root, stamp + '.part');
           fs.rmSync(part, { recursive: true, force: true });
-          fs.mkdirSync(part, { recursive: true });
+          safeMkdir(part);
           for (const f of fs.readdirSync(packDir)) fs.copyFileSync(path.join(packDir, f), path.join(part, f));
           const finalDir = path.join(d.root, stamp);
           const rr = await renameDirRetry(part, finalDir);
           if (!rr.ok) {
             // rename বারবার ব্যর্থ: সরাসরি চূড়ান্ত ফোল্ডারে আবার কপি (manifest.json সবার শেষে, যাতে অসম্পূর্ণ কপি সম্পূর্ণ দেখায় না), তারপর .part মোছার চেষ্টা
             log(`  rename of the .part folder failed ${rr.attempts} times (${rr.error.code}), copying straight into ${finalDir} instead ...`);
-            fs.mkdirSync(finalDir, { recursive: true });
+            safeMkdir(finalDir);
             const names = fs.readdirSync(packDir).sort((a, b) => (a === 'manifest.json') - (b === 'manifest.json'));
             for (const f of names) fs.copyFileSync(path.join(packDir, f), path.join(finalDir, f));
             try {
@@ -1331,21 +1371,64 @@ function createBackup(ctx) {
     const f = item.files.find((x) => x.exists && /^www\.(7z|zip)$/i.test(x.name));
     return f ? path.join(item.dir, f.name) : '';
   }
+  // অতিরিক্ত www ফোল্ডার (wwwx-N) ও আলাদা পথের সাইট (site-N) আর্কাইভ
+  function archiveOfBase(item, base) {
+    const f = item.files.find((x) => x.exists && new RegExp('^' + base + '\\.(7z|zip)$', 'i').test(x.name));
+    return f ? path.join(item.dir, f.name) : '';
+  }
+  // manifest-এর মূল পথ অন্য PC-র হতে পারে; ফেরানোর আগে দেখি জায়গাটা এখন নিরাপদ ও পাওয়া যায় কিনা (খালি স্ট্রিং = ঠিক আছে)
+  const lcPath = (p) => path.resolve(String(p)).replace(/[\\/]+$/, '').toLowerCase();
+  function restoreTargetProblem(p) {
+    if (typeof p !== 'string' || !path.isAbsolute(p)) return tr('মূল পথ ঠিক নয়', 'the original path is not valid');
+    const rp = path.resolve(p);
+    const root = path.parse(rp).root;
+    if (lcPath(rp) === root.replace(/[\\/]+$/, '').toLowerCase()) return tr('পুরো ড্রাইভ নয়, একটা ফোল্ডার দরকার', 'a whole drive is not allowed, a folder is needed');
+    if (!fs.existsSync(root)) return tr('ড্রাইভ ' + root + ' এখন নেই', 'drive ' + root + ' is not available now');
+    const rd = ctx.rootDir && ctx.rootDir();
+    if (rd) {
+      const a = lcPath(rp) + path.sep;
+      const b = lcPath(rd) + path.sep;
+      if (a.startsWith(b) || b.startsWith(a)) return tr('অ্যাপের ইনস্টল ফোল্ডারের সাথে জড়ানো পথ', 'the path overlaps the app install folder');
+    }
+    return '';
+  }
   function restoreWwwInfo(dir) {
     if (typeof dir !== 'string' || !dir) return { ok: false, message: tr('ফোল্ডার দেওয়া হয়নি', 'No folder given') };
     const item = readBackupDir(dir, 'custom');
     if (!item.manifest) return { ok: false, message: tr('manifest.json নেই বা পড়া যায় না, তাই www restore করা যাবে না', 'manifest.json is missing or unreadable, so www cannot be restored') };
     const archive = wwwArchiveOf(item);
-    if (!archive) return { ok: false, message: tr('এই backup-এ www আর্কাইভ নেই', 'This backup has no www archive') };
     let m = {};
     try {
       m = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) || {};
     } catch {}
     const www = ctx.wwwDir();
     const sites = item.sites.filter(SAFE_SITE).map((name) => ({ name, exists: !!www && fs.existsSync(path.join(www, name)) }));
+    // groups: মূল www (id ''), অতিরিক্ত www ফোল্ডার (wwwx-N), আলাদা পথের সাইট (site-N)। পুরনো backup-এ শুধু মূল www থাকে, আগের মতোই।
+    const groups = [];
+    if (archive) groups.push({ id: '', kind: 'main', label: www || '', archive, sites, ok: true, reason: '' });
+    for (const x of item.wwwExtra) {
+      const ar = archiveOfBase(item, 'wwwx-' + x.n);
+      if (!ar) continue;
+      const bad = restoreTargetProblem(x.path);
+      groups.push({ id: 'wwwx-' + x.n, kind: 'wwwx', n: x.n, label: x.path, original: x.path, archive: ar, sites: x.sites.filter(SAFE_SITE).map((name) => ({ name, exists: !bad && fs.existsSync(path.join(x.path, name)) })), ok: !bad, reason: bad });
+    }
+    for (const x of item.siteExtra) {
+      const ar = archiveOfBase(item, 'site-' + x.n);
+      if (!ar || !SAFE_SITE(x.name)) continue;
+      const bad = restoreTargetProblem(x.path);
+      let exists = false;
+      if (!bad) {
+        try {
+          exists = fs.readdirSync(x.path).length > 0;
+        } catch {}
+      }
+      groups.push({ id: 'site-' + x.n, kind: 'site', n: x.n, name: x.name, label: x.name + ' -> ' + x.path, original: x.path, archive: ar, sites: [{ name: x.name, exists }], ok: !bad, reason: bad });
+    }
+    if (!groups.length) return { ok: false, message: tr('এই backup-এ www আর্কাইভ নেই', 'This backup has no www archive') };
     return {
       ok: true,
       archive,
+      groups,
       encrypted: item.encrypted,
       complete: item.complete,
       failedSteps: item.failedSteps,
@@ -1358,7 +1441,7 @@ function createBackup(ctx) {
   }
 
   async function moveDir(from, to) {
-    fs.mkdirSync(path.dirname(to), { recursive: true });
+    safeMkdir(path.dirname(to));
     try {
       fs.renameSync(from, to);
     } catch {
@@ -1404,15 +1487,21 @@ function createBackup(ctx) {
     if (running) return { ok: false, message: tr('একটা backup চলছে, শেষ হলে চেষ্টা করুন', 'A backup is running, try again when it has finished') };
     const info = restoreWwwInfo(opts && opts.dir);
     if (!info.ok) return info;
-    const www = ctx.wwwDir();
+    // group: '' = মূল www, 'wwwx-N' = অতিরিক্ত www ফোল্ডার, 'site-N' = আলাদা পথের একটা সাইট
+    const g = info.groups.find((x) => x.id === String((opts && opts.group) || ''));
+    if (!g) return { ok: false, message: tr('এই backup-এ এই অংশ নেই', 'This backup does not have this part') };
+    if (!g.ok) return { ok: false, message: tr('এখানে ফেরানো যাবে না: ', 'Cannot restore here: ') + g.reason };
+    const kind = g.kind;
+    const archive = g.archive;
+    const www = kind === 'main' ? ctx.wwwDir() : kind === 'wwwx' ? g.original : path.dirname(g.original);
     if (!www) return { ok: false, message: tr('www ফোল্ডার ঠিক করা নেই', 'The www folder is not set') };
-    const valid = new Set(info.sites.map((s) => s.name));
+    const valid = new Set(g.sites.map((s) => s.name));
     const picks = (Array.isArray(opts.picks) ? opts.picks : []).filter((p) => p && valid.has(p.name));
     if (!picks.length) return { ok: false, message: tr('কোনো সাইট বাছা হয়নি', 'No site selected') };
     const password = typeof opts.password === 'string' ? opts.password : '';
     if (info.encrypted && !password) return { ok: false, needPassword: true, message: tr('এই backup পাসওয়ার্ড দিয়ে encrypted, পাসওয়ার্ড দিন', 'This backup is encrypted, enter the password') };
     const sevenZ = find7z();
-    const is7z = /\.7z$/i.test(info.archive);
+    const is7z = /\.7z$/i.test(archive);
     if (is7z && !sevenZ) return { ok: false, message: tr('7-Zip নেই; Backup পেজ থেকে ইনস্টল করুন', '7-Zip is missing; install it from the Backup page') };
     const wrongPw = (s) => /wrong password|cannot open encrypted archive|can not open encrypted archive|data error in encrypted/i.test(s);
     const pwArgs = password ? ['-p' + password] : [];
@@ -1421,13 +1510,13 @@ function createBackup(ctx) {
     const warnings = [];
     restoring = true;
     try {
-      fs.mkdirSync(www, { recursive: true });
-      fs.mkdirSync(tmp, { recursive: true });
-      log(`Restore www: ${info.archive} -> ${picks.length} site(s): ${picks.map((p) => p.name + '(' + (p.mode || 'rename') + ')').join(', ')}`);
+      safeMkdir(www);
+      safeMkdir(tmp);
+      log(`Restore www: ${archive} -> ${picks.length} site(s): ${picks.map((p) => p.name + '(' + (p.mode || 'rename') + ')').join(', ')}`);
       let top = '';
       if (sevenZ) {
         if (ctx.onProgress) ctx.onProgress('Restore: reading archive');
-        const lr = await run(sevenZ, ['l', '-slt', ...pwArgs, info.archive], { timeout: 30 * 60000 });
+        const lr = await run(sevenZ, ['l', '-slt', ...pwArgs, archive], { timeout: 30 * 60000 });
         const lout = lr.stdout + lr.stderr;
         if (!lr.ok) {
           if (wrongPw(lout)) return { ok: false, wrongPassword: true, message: tr('পাসওয়ার্ড ভুল', 'Wrong password') };
@@ -1445,7 +1534,7 @@ function createBackup(ctx) {
         top = Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0] || '';
         if (!top) return { ok: false, message: tr('আর্কাইভের ভেতরে কিছু পাওয়া যায়নি', 'The archive is empty') };
         let lastP = -20;
-        const xr = await run(sevenZ, ['x', info.archive, '-o' + tmp, '-y', '-bsp1', ...pwArgs, ...picks.map((p) => top + '\\' + p.name)], {
+        const xr = await run(sevenZ, ['x', archive, '-o' + tmp, '-y', '-bsp1', ...pwArgs, ...(kind === 'site' ? [] : picks.map((p) => top + '\\' + p.name))], {
           timeout: 6 * 3600 * 1000,
           onData: (chunk) => {
             const m = chunk.match(/(\d{1,3})%/g);
@@ -1466,13 +1555,49 @@ function createBackup(ctx) {
         if (xr.code === 1) warnings.push(tr('7-Zip সতর্কতা দিয়েছে (কিছু ফাইল এড়ানো হতে পারে), বিস্তারিত log-এ', '7-Zip reported warnings (some files may have been skipped), see the log'));
       } else {
         const tarExe = ctx.tarExe || (win ? 'tar.exe' : 'tar');
-        const r = await run(tarExe, ['-xf', info.archive, '-C', tmp], {});
+        const r = await run(tarExe, ['-xf', archive, '-C', tmp], {});
         if (!r.ok) return { ok: false, message: ('tar failed: ' + r.stderr).slice(0, 400) };
         const dirs = fs.readdirSync(tmp, { withFileTypes: true }).filter((e) => e.isDirectory());
         top = dirs.length ? dirs[0].name : '';
         if (!top) return { ok: false, message: tr('আর্কাইভের ভেতরে কিছু পাওয়া যায়নি', 'The archive is empty') };
       }
       const wwwRoot = path.join(tmp, top);
+      const registerSites = [];
+      if (kind === 'site') {
+        // আলাদা পথের সাইট: আর্কাইভের পুরোটাই একটা সাইট। মূল পথ ফাঁকা/নেই হলে সেখানেই; ভরা থাকলে rename (<পথ>-restored) বা overwrite (merge)।
+        const p = picks[0];
+        let target = g.original;
+        let action = 'new';
+        const nonEmpty = (d) => {
+          try {
+            return fs.readdirSync(d).length > 0;
+          } catch {
+            return false;
+          }
+        };
+        if (nonEmpty(target)) {
+          if (p.mode === 'overwrite') action = 'merged';
+          else {
+            target = g.original + '-restored';
+            for (let i = 2; fs.existsSync(target); i++) target = `${g.original}-restored-${i}`;
+            action = 'renamed';
+          }
+        }
+        try {
+          if (action === 'merged') await fs.promises.cp(wwwRoot, target, { recursive: true, force: true });
+          else await moveDir(wwwRoot, target);
+          const notes = makeRunnable(path.dirname(target), path.basename(target), path.basename(target), []);
+          const siteName = action === 'renamed' ? g.name + path.basename(target).slice(path.basename(g.original).length) : g.name;
+          results.push({ name: g.name, final: siteName, action, ok: true, notes, target });
+          registerSites.push({ name: siteName, dir: target });
+          log(`  restored site ${g.name} -> ${target} (${action})`);
+        } catch (e) {
+          results.push({ name: g.name, ok: false, message: e.message });
+          log(`  [FAIL] restore site ${g.name}: ${e.message}`);
+        }
+        if (!info.complete) warnings.push(tr('এই backup আংশিক (complete নয়): ' + (info.failedSteps.join(', ') || '?'), 'This backup is partial (not complete): ' + (info.failedSteps.join(', ') || '?')));
+        return { ok: results.some((r) => r.ok), results, warnings, folders: results.filter((r) => r.ok).map((r) => r.final), registerWww: [], registerSites };
+      }
       const taken = (n) => fs.existsSync(path.join(www, n));
       for (const p of picks) {
         const src = path.join(wwwRoot, p.name);
@@ -1493,7 +1618,7 @@ function createBackup(ctx) {
         try {
           if (action === 'merged') await fs.promises.cp(src, path.join(www, finalName), { recursive: true, force: true });
           else await moveDir(src, path.join(www, finalName));
-          const notes = makeRunnable(www, p.name, finalName, info.excluded);
+          const notes = makeRunnable(www, p.name, finalName, kind === 'main' ? info.excluded : []);
           results.push({ name: p.name, final: finalName, action, ok: true, notes });
           log(`  restored ${p.name} -> ${finalName} (${action})`);
         } catch (e) {
@@ -1502,8 +1627,8 @@ function createBackup(ctx) {
         }
       }
       if (!info.complete) warnings.push(tr('এই backup আংশিক (complete নয়): ' + (info.failedSteps.join(', ') || '?'), 'This backup is partial (not complete): ' + (info.failedSteps.join(', ') || '?')));
-      if (info.copyFolders.length) warnings.push(tr('আলাদা copy হিসেবে রাখা ফোল্ডার (' + info.copyFolders.join(', ') + ') এখানে ফেরত আসে না, ধাপ ৪-এ আসবে', 'Folders kept as plain copies (' + info.copyFolders.join(', ') + ') are not restored here, step 4 will do that'));
-      return { ok: results.some((r) => r.ok), results, warnings, folders: results.filter((r) => r.ok).map((r) => r.final) };
+      if (kind === 'main' && info.copyFolders.length) warnings.push(tr('আলাদা copy হিসেবে রাখা ফোল্ডার (' + info.copyFolders.join(', ') + ') এখানে ফেরত আসে না, ধাপ ৪-এ আসবে', 'Folders kept as plain copies (' + info.copyFolders.join(', ') + ') are not restored here, step 4 will do that'));
+      return { ok: results.some((r) => r.ok), results, warnings, folders: results.filter((r) => r.ok).map((r) => r.final), registerWww: kind === 'wwwx' && results.some((r) => r.ok) ? [www] : [], registerSites };
     } catch (e) {
       return { ok: false, message: e.message };
     } finally {
@@ -2755,7 +2880,7 @@ function createBackup(ctx) {
           (same ? out.same : out.kept).push(r);
           continue;
         }
-        fs.mkdirSync(path.dirname(to), { recursive: true });
+        safeMkdir(path.dirname(to));
         fs.copyFileSync(from, to);
         out.copied.push(r);
       }
@@ -2947,7 +3072,7 @@ function createBackup(ctx) {
         if (!fs.existsSync(cs)) warnings.push(tr('এই backup-এ certs ফোল্ডার নেই', 'This backup has no certs folder'));
         else {
           const dst = ctx.certsDir();
-          fs.mkdirSync(dst, { recursive: true });
+          safeMkdir(dst);
           res.certs = { ...copyCerts(cs, dst), dir: dst };
           log(`  certificates: ${res.certs.copied.length} copied, ${res.certs.same.length} already there, ${res.certs.kept.length} kept (different file with the same name)`);
           if (res.certs.kept.length) warnings.push(tr('একই নামে আলাদা সার্টিফিকেট ফাইল আগে থেকে ছিল, সেগুলো বদলানো হয়নি: ' + res.certs.kept.join(', '), 'Certificate files with the same name but different content already existed and were not replaced: ' + res.certs.kept.join(', ')));
