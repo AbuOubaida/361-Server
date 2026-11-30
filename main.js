@@ -18,17 +18,19 @@ const mongo = require('./mongo'); // R2 ধাপ ১: MongoDB নিরাপ�
 const mongoExpress = require('./mongoexpress'); // R2 ধাপ ২: MongoDB দেখার টুল (Mongo Express)
 
 // ====== এখানে আপনার লিংক বসান ======
-const APACHE_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/v1/httpd-2.4.70-261106-Win64-VS18.zip';
-const NGINX_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/v1/nginx-1.30.6.zip';
+const APACHE_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/tools/httpd-2.4.70-261106-Win64-VS18.zip';
+const NGINX_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/tools/nginx-1.30.6.zip';
 // PHP zip-এর আসল নাম দিন (Release-এ আপলোড করা ফাইলের নাম)
-const PHP_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/v1/php-8.5.12-1-nts-Win32-vs17-x64.zip';
+const PHP_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/tools/php-8.5.12-1-nts-Win32-vs17-x64.zip';
 
 // MySQL zip-এর আসল নাম দিন (Release-এ আপলোড করা ফাইলের নাম)
-const MYSQL_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/v1/mysql-8.4.13-winx64.zip';
+const MYSQL_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/tools/mysql-8.4.13-winx64.zip';
 // PostgreSQL zip-এর আসল নাম দিন (EDB-র "binaries" zip, Release-এ আপলোড করা ফাইলের নাম)
-const POSTGRES_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/v1/postgresql-18.6-5-windows-x64-binaries.zip';
+const POSTGRES_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/tools/postgresql-18.6-5-windows-x64-binaries.zip';
 // MariaDB (LTS 12.3): archive.mariadb.org/mariadb-12.3.4/winx64-packages থেকে mariadb-12.3.4-winx64.zip নামিয়ে (debugsymbols/msi নয়) Release-এ এই নামেই আপলোড করুন
-const MARIADB_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/v1/mariadb-12.3.4-winx64.zip';
+const MARIADB_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/tools/mariadb-12.3.4-winx64.zip';
+// Redis (Windows-এ অফিসিয়াল ভার্সন নেই): কমিউনিটির github.com/redis-windows/redis-windows রিলিজ থেকে "Redis-8.12.0-Windows-x64-msys2.zip" (-with-Service নয়) নামিয়ে Release tools-এ এই নামেই আপলোড করুন
+const REDIS_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/tools/Redis-8.12.0-Windows-x64-msys2.zip';
 // MongoDB Community (R2): mongodb.com-এর সরাসরি ZIP লিংক। নিজের Release-এ আপলোড করলে শুধু এই লিংকটা বদলান।
 // (ZIP-এর ভেতরে একটা ফোল্ডার, তার ভেতরে bin\mongod.exe থাকে; ফাইল বড়, ডাউনলোডে সময় লাগে)
 const MONGODB_URL = 'https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-7.0.16.zip';
@@ -37,16 +39,16 @@ const MONGODB_URL = 'https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-7
 const MONGOTOOLS_URL = 'https://fastdl.mongodb.org/tools/db/mongodb-database-tools-windows-x86_64-100.10.0.zip';
 
 // Adminer (একটা মাত্র PHP ফাইল): adminer.org থেকে adminer-5.5.1.php নামিয়ে Release-এ আপলোড করুন
-const ADMINER_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/v1/adminer-5.5.1.php';
+const ADMINER_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/tools/adminer-5.5.1.php';
 
 // phpMyAdmin: phpmyadmin.net থেকে phpMyAdmin-5.2.3-all-languages.zip নামিয়ে Release-এ আপলোড করুন
-const PMA_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/v1/phpMyAdmin-5.2.3-all-languages.zip';
+const PMA_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/tools/phpMyAdmin-5.2.3-all-languages.zip';
 
 // Node.js (LTS): nodejs.org/dist থেকে node-v24.x.y-win-x64.zip নামিয়ে Release-এ আপলোড করুন
-const NODE_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/v1/node-v24.22.2-win-x64.zip';
+const NODE_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/tools/node-v24.22.2-win-x64.zip';
 
 // win-acme (Let's Encrypt সার্টিফিকেট, Step B2): win-acme.v2.2.9.1701.x64.pluggable.zip Release-এ আপলোড করা আছে
-const WINACME_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/v1/win-acme.v2.2.9.1701.x64.pluggable.zip';
+const WINACME_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/tools/win-acme.v2.2.9.1701.x64.pluggable.zip';
 
 // Microsoft-এর স্থির লিংক: সর্বশেষ সাপোর্টেড VC++ Redistributable (x64)
 const VCREDIST_URL = 'https://aka.ms/vc14/vc_redist.x64.exe';
@@ -198,6 +200,11 @@ const mysqlDataDir = () => dataDirFor('mysql', 'mysql');
 const pgDataDir = () => dataDirFor('postgres', 'postgres');
 const mongoDataDir = () => dataDirFor('mongodb', 'mongodb');
 const mariadbDataDir = () => dataDirFor('mariadb', 'mariadb');
+const redisDataDir = () => dataDirFor('redis', 'redis');
+const redisConf = () => {
+  const v = activeVersion('redis');
+  return path.join(ROOT_DIR, 'data', v.isDefault ? 'redis.conf' : `redis-${v.version}.conf`);
+};
 const mariadbIni = () => {
   const v = activeVersion('mariadb');
   return path.join(ROOT_DIR, 'data', v.isDefault ? 'mariadb.ini' : `mariadb-${v.version}.ini`);
@@ -1136,6 +1143,10 @@ const SERVICES = {
     version: '7.0.16',
     needsVC: true,
   }),
+  // Redis (msys2 বিল্ড, VC++ লাগে না): redis-server.exe জিপের একদম উপরে বা একটা ফোল্ডারের ভেতরে থাকলে installInto নিজে খুঁজে নেয়
+  redis: makeService('redis', 'Redis', REDIS_URL, 'redis', 'redis-server.exe', {
+    version: '8.12.0',
+  }),
   phpmyadmin: makeService('phpmyadmin', 'phpMyAdmin', PMA_URL, 'phpmyadmin', 'index.php', {
     version: '5.2.3',
     afterExtract: (dir) => fs.mkdirSync(path.join(dir, 'tmp'), { recursive: true }),
@@ -1645,6 +1656,7 @@ function resGroups() {
   if (dbRun.postgres) g.push({ id: 'postgres', name: 'PostgreSQL', images: ['postgres.exe'] });
   if (dbRun.mariadb) g.push({ id: 'mariadb', name: 'MariaDB', images: ['mariadbd.exe'] });
   if (dbRun.mongodb) g.push({ id: 'mongodb', name: 'MongoDB', images: ['mongod.exe'] });
+  if (dbRun.redis) g.push({ id: 'redis', name: 'Redis', images: ['redis-server.exe'] });
   return g;
 }
 // ধাপ ৩b: কোন সাইটের কোন log ফাইল পড়া হবে। ফেরত: [{domain, kind, file, own}]
@@ -2086,6 +2098,35 @@ function tcpCheck(port) {
   });
 }
 
+// Redis-এর redis.conf: ডাটা ফোল্ডার tools-এর বাইরে (data\redis), শুধু 127.0.0.1, পাসওয়ার্ড ছাড়া (এই পিসির ডেভেলপমেন্টের জন্য)
+// msys2 বিল্ড "I:/..." পাথকে রিলেটিভ ধরে (এরর: /tools/redis/I:/...), তাই redis-server.exe-র ফোল্ডার (cwd) থেকে রিলেটিভ পাথ দিই
+function redisPathArg(fromDir, target) {
+  const rel = path.relative(fromDir, target);
+  if (!rel || path.isAbsolute(rel)) {
+    // ভিন্ন ড্রাইভ: msys2 স্টাইল /i/... (ড্রাইভ লেটার ছোট হাতের)
+    return target.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (m, d) => '/' + d.toLowerCase());
+  }
+  return rel.replace(/\\/g, '/');
+}
+function writeRedisConf(port, svc) {
+  fs.mkdirSync(path.dirname(redisConf()), { recursive: true });
+  fs.mkdirSync(redisDataDir(), { recursive: true });
+  const f = (p) => redisPathArg(svc.dir, p);
+  const conf = [
+    `bind 127.0.0.1`,
+    `port ${port}`,
+    `protected-mode yes`,
+    `dir ${f(redisDataDir())}`,
+    `dbfilename dump.rdb`,
+    `appendonly no`,
+    `save 900 1`,
+    `save 300 10`,
+    `save 60 10000`,
+    '',
+  ].join('\n');
+  fs.writeFileSync(redisConf(), conf);
+}
+
 const DATABASES = {
   mysql: {
     id: 'mysql',
@@ -2214,6 +2255,36 @@ const DATABASES = {
     shutdownCmd: (svc, port) => ({
       exe: process.execPath,
       args: ['-e', `require(${JSON.stringify(path.join(__dirname, 'mongo.js'))}).shutdown(${Number(port)}).then(() => process.exit(0))`],
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    }),
+  },
+  // Redis: শুধু এই পিসি থেকে (127.0.0.1), পাসওয়ার্ড ছাড়া। ক্যাশ/সেশন/কিউয়ের জন্য। ডাটা data\redis-এ (tools-এর বাইরে), ব্যাকআপে যুক্ত নয়
+  redis: {
+    id: 'redis',
+    label: 'Redis',
+    svcId: 'redis',
+    portKey: 'redisPort',
+    defaultPort: 6379,
+    autoDefault: false,
+    stale: 'redis-server',
+    get dataDir() {
+      return redisDataDir();
+    },
+    get info() {
+      return tr(`সংযোগ: 127.0.0.1:${getDbPort('redis')} · পাসওয়ার্ড ছাড়া, শুধু এই পিসি থেকে`, `Connect: 127.0.0.1:${getDbPort('redis')} · no password, this PC only`);
+    },
+    prepare: (svc, port) => writeRedisConf(port, svc),
+    isInitialized: () => true, // Redis প্রথমবার নিজেই ডাটা ফাইল বানায়
+    init: async () => {},
+    spawnArgs: (svc) => [redisPathArg(svc.dir, redisConf())],
+    check: (svc, port) => tcpCheck(port),
+    // redis-cli লাগে না: Electron/Node নিজেই RESP কমান্ড SHUTDOWN পাঠায় (সেভ-পয়েন্ট অনুযায়ী ডাটা সেভ করে বন্ধ হয়)
+    shutdownCmd: (svc, port) => ({
+      exe: process.execPath,
+      args: [
+        '-e',
+        `const s=require('net').connect(${Number(port)},'127.0.0.1',()=>s.write('*1\\r\\n$8\\r\\nSHUTDOWN\\r\\n'));s.on('data',()=>{});s.on('close',()=>process.exit(0));s.on('error',()=>process.exit(0));setTimeout(()=>process.exit(0),8000)`,
+      ],
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
     }),
   },
@@ -4938,6 +5009,9 @@ ipcMain.handle('all:stop', async () => {
 // ---------- Adminer খোলা ----------
 // kind = ডাটাবেসের id (mysql / postgres)। লগইন ফর্মে সার্ভার-পোর্ট ও ইউজার আগে থেকে বসানো থাকে।
 ipcMain.handle('adminer:open', async (_event, kind) => {
+  if (kind === 'redis') {
+    return tr('Adminer Redis-এর সাথে চলে না। সংযোগ: 127.0.0.1:' + getDbPort('redis'), 'Adminer does not work with Redis. Connect to 127.0.0.1:' + getDbPort('redis'));
+  }
   if (kind === 'mongodb') {
     // Adminer MongoDB-র সাথে চলে না, তাই ওয়েব সার্ভার/Adminer-এর পরীক্ষার আগেই এই উত্তর (Mongo Express-এর বাটন আলাদা)
     return tr('Adminer MongoDB-র সাথে চলে না। MongoDB দেখতে MongoDB কার্ডের "Open in Mongo Express" বাটন চাপুন। সংযোগ লিংক: mongodb://127.0.0.1:' + getDbPort('mongodb'), 'Adminer does not work with MongoDB. To browse MongoDB press "Open in Mongo Express" on the MongoDB card. Connection link: mongodb://127.0.0.1:' + getDbPort('mongodb'));
@@ -5329,7 +5403,7 @@ async function startupNodeApps() {
 }
 
 // ---------- টুলস ও ভার্সন ----------
-const TOOL_ORDER = ['php', 'nginx', 'apache', 'mysql', 'mariadb', 'postgres', 'mongodb', 'phpmyadmin', 'node'];
+const TOOL_ORDER = ['php', 'nginx', 'apache', 'mysql', 'mariadb', 'postgres', 'mongodb', 'redis', 'phpmyadmin', 'node'];
 const TOOL_HELP = {
   php: 'https://windows.php.net/download/',
   nginx: 'https://nginx.org/en/download.html',
@@ -5338,6 +5412,7 @@ const TOOL_HELP = {
   mariadb: 'https://archive.mariadb.org/',
   postgres: 'https://www.enterprisedb.com/download-postgresql-binaries',
   mongodb: 'https://www.mongodb.com/try/download/community',
+  redis: 'https://github.com/redis-windows/redis-windows/releases',
   phpmyadmin: 'https://www.phpmyadmin.net/downloads/',
   node: 'https://nodejs.org/en/download',
 };
@@ -5349,6 +5424,7 @@ const TOOL_HINT = {
   mariadb: ['ভার্সনের winx64-packages ফোল্ডার থেকে mariadb-...-winx64.zip নামান (.msi বা debugsymbols নয়)', 'Download mariadb-...-winx64.zip from the version\'s winx64-packages folder (not the .msi or debugsymbols)'],
   postgres: ['EDB-র "Windows x86-64" binaries ZIP নামান', 'Download the EDB "Windows x86-64" binaries ZIP'],
   mongodb: ['Platform "Windows x64", Package "zip" বেছে নামান (MSI নয়)', 'Choose Platform "Windows x64" and Package "zip" (not the MSI)'],
+  redis: ['redis-windows রিলিজ থেকে Redis-...-Windows-x64-msys2.zip নামান (-with-Service বা cygwin নয়)', 'Download Redis-...-Windows-x64-msys2.zip from the redis-windows release (not the -with-Service or cygwin one)'],
   phpmyadmin: ['all-languages.zip নামান', 'Download all-languages.zip'],
   node: ['nodejs.org/dist থেকে node-v...-win-x64.zip নামান (Windows Binary ZIP, MSI নয়)', 'Download node-v...-win-x64.zip from nodejs.org/dist (the Windows Binary ZIP, not the MSI)'],
 };
@@ -5671,7 +5747,7 @@ const BACKUP_CLI = process.argv.includes('--backup'); // Task Scheduler এট�
 const GOT_LOCK = BACKUP_CLI ? true : app.requestSingleInstanceLock();
 if (!GOT_LOCK) app.quit();
 app.on('second-instance', () => showMainWindow());
-const SEVENZIP_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/v1/7z2606-x64.exe';
+const SEVENZIP_URL = 'https://github.com/AbuOubaida/361-Server/releases/download/tools/7z2606-x64.exe';
 const backup = createBackup({
   tr,
   settings: () => settings,

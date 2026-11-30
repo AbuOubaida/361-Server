@@ -1,6 +1,7 @@
 > **ARCHIVE (frozen 2026-11-17, end of session 37).** This is the COMPLETE old HANDOFF.md, unchanged below this banner (all history of sessions 2-37, old checklists, section 5 = main.js architecture, section 6 = verification status, section 8 = old TODO).
 > The CURRENT state, rules and open items are in **HANDOFF.md** (small). Where this archive conflicts with HANDOFF.md, HANDOFF.md wins (for example the session-37 block below still says auto-update was "NOT run on Windows, NOT committed": that is outdated, it is now Windows-confirmed and committed).
 > Do not read this file from top to bottom. Use `grep -n "keyword" HANDOFF-ARCHIVE.md` and read only the needed lines.
+> **Release rename (2026-11-30):** the GitHub release `v1` (the TOOLS release the app downloads from) was renamed to `tools`. Every `.../releases/download/v1/...` link below is HISTORICAL (it was correct when written). The live URLs are now `https://github.com/AbuOubaida/361-Server/releases/download/tools/<file>`; all of them are already changed in `main.js`. Do not edit the old links in this archive.
 
 # Server 360 (repo "361-Server", package name "my-laragon") — Handoff for a new Claude session
 

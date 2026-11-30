@@ -431,7 +431,7 @@ function buildDb(db) {
     el(
       'div',
       { className: 'card-head' },
-      el('div', { className: 'card-icon', textContent: db.id === 'mysql' ? 'SQL' : db.id === 'mariadb' ? 'MD' : db.id === 'mongodb' ? 'MG' : 'PG' }),
+      el('div', { className: 'card-icon', textContent: db.id === 'mysql' ? 'SQL' : db.id === 'mariadb' ? 'MD' : db.id === 'mongodb' ? 'MG' : db.id === 'redis' ? 'RD' : 'PG' }),
       el('div', {}, el('div', { className: 'card-title', textContent: db.label }), subEl),
       badge
     ),
@@ -445,7 +445,7 @@ function buildDb(db) {
       restartBtn,
       stopBtn
     ),
-    el('div', { className: 'row' }, el('span', { className: 'badge tool', textContent: t('db.view') }), ...(meBtn ? [meBtn] : [adminerBtn]), ...(pmaBtn ? [pmaBtn] : [])),
+    ...(db.id === 'redis' ? [] : [el('div', { className: 'row' }, el('span', { className: 'badge tool', textContent: t('db.view') }), ...(meBtn ? [meBtn] : [adminerBtn]), ...(pmaBtn ? [pmaBtn] : []))]),
     infoEl
   );
   dbsEl.appendChild(card);
