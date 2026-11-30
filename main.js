@@ -5224,7 +5224,7 @@ async function startNodeApp(domain) {
 async function installNodeDeps(domain) {
   const site = findNodeSite(domain);
   if (!site) return nodeFail(tr('Node সাইটটা পাওয়া যায়নি', 'Node site not found'));
-  if (nodeRun[domain]) return { ok: false, message: tr(`${domain} এখন চলছে, আগে বন্ধ করুন`, `${domain} is busy, stop it first`) };
+  if (nodeRun[domain]) return { ok: false, message: tr(`${domain} এখন চলছে। আগে বন্ধ করুন, তারপর Node কার্ডের "npm install" চাপুন`, `${domain} is running. Stop it first, then click "npm install" on its Node card`) };
   let nodeEntry;
   try {
     nodeEntry = await ensureNodeRuntime(nodeVersionOf(domain));
