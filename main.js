@@ -5,7 +5,6 @@ const fs = require('fs');
 const https = require('https');
 const http = require('http');
 const net = require('net');
-const extract = require('extract-zip');
 const crypto = require('crypto');
 const { EventEmitter } = require('events');
 const os = require('os');
@@ -1904,12 +1903,12 @@ function findTopDir(parent) {
   return path.join(parent, entry.name);
 }
 
-// ZIP খোলা: আগে Windows-এর নিজস্ব tar.exe (দ্রুত ও নির্ভরযোগ্য), না হলে extract-zip।
-// extract-zip বড় ZIP-এ (যেমন PostgreSQL) নীরবে আটকে যেতে পারে, তাই সময়সীমা দেওয়া আছে।
+// ZIP খোলা: Windows-এর নিজস্ব tar.exe দিয়ে (দ্রুত ও নির্ভরযোগ্য, বড় ZIP-এও চলে)।
+// extract-zip আর ব্যবহার হয় না (symlink path traversal দুর্বলতা, সংশোধিত ভার্সন নেই)। tar না চললে পরিষ্কার এরর দেওয়া হয়।
 function extractWithTar(zipPath, dir) {
   return new Promise((resolve, reject) => {
     const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
-    if (!fs.existsSync(tar)) return reject(new Error(tr('tar.exe পাওয়া যায়নি', 'tar.exe not found')));
+    if (!fs.existsSync(tar)) { const ne = new Error(tr('tar.exe পাওয়া যায়নি', 'tar.exe not found')); ne.code = 'NO_TAR'; return reject(ne); }
     fs.mkdirSync(dir, { recursive: true });
     execFile(tar, ['-xf', zipPath, '-C', dir], { timeout: 15 * 60 * 1000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (err, _o, stderr) => {
       if (err) reject(new Error('tar: ' + (String(stderr || '').trim().slice(-200) || err.message)));
@@ -1920,19 +1919,18 @@ function extractWithTar(zipPath, dir) {
 async function extractZipSafe(zipPath, dir) {
   try {
     await extractWithTar(zipPath, dir);
-    return;
   } catch (e) {
-    sendStatus(tr('tar দিয়ে হয়নি, অন্য পদ্ধতিতে খোলা হচ্ছে...', 'tar failed, trying another method...'));
     fs.rmSync(dir, { recursive: true, force: true });
-  }
-  let timer;
-  const timeout = new Promise((_, rej) => {
-    timer = setTimeout(() => rej(new Error(tr('ZIP খুলতে অনেক সময় লাগছে (আটকে গেছে)। ', 'Extracting the ZIP is taking too long (stuck). ') + path.basename(zipPath) + tr(' ফাইলটা নষ্ট হতে পারে, মুছে আবার চেষ্টা করুন', ' may be corrupted, delete it and try again'))), 10 * 60 * 1000);
-  });
-  try {
-    await Promise.race([extract(zipPath, { dir }), timeout]);
-  } finally {
-    clearTimeout(timer);
+    if (e && e.code === 'NO_TAR') {
+      throw new Error(tr(
+        'ZIP খুলতে Windows-এর tar.exe লাগে, কিন্তু পাওয়া যায়নি (Windows 10 বা নতুন দরকার)',
+        'Windows tar.exe is needed to extract ZIP files but was not found (Windows 10 or newer is required)'
+      ));
+    }
+    throw new Error(tr(
+      `ZIP খোলা যায়নি (${path.basename(zipPath)}): ${e.message}। ফাইলটা নষ্ট হতে পারে, মুছে আবার চেষ্টা করুন`,
+      `Could not extract the ZIP (${path.basename(zipPath)}): ${e.message}. The file may be damaged, delete it and try again`
+    ));
   }
 }
 
